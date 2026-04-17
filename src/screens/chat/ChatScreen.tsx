@@ -19,30 +19,40 @@ import { getCodename } from '../../utils/codename';
 import { useScreenshotDetection } from '../../hooks/useScreenshotDetection';
 import { useChatStore } from '../../store/useChatStore';
 import { RootStackParamList } from '../../navigation/RootNavigator';
+import { useChat } from '../../hooks/useChat';
+import { getCurrentUser } from '../../api/auth';
+import { purgeSession } from '../../api/purge';
+import { getSuggestion, rephrase, soften } from '../../api/wingman';
+import type { Message as DBMessage } from '../../types/database';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 
-const INIT_MSGS: Omit<Message, 'matchId'>[] = [
-  { id: 1, from: 'them', type: 'text', text: 'I liked your note about silence. Rare to find someone who values that.', ts: Date.now() - 3600000 },
-  { id: 2, from: 'me', type: 'text', text: "It's the thing most people rush to fill. I find it more honest.", ts: Date.now() - 3500000 },
-  { id: 3, from: 'them', type: 'voice', duration: '0:18', ts: Date.now() - 3000000 },
-  { id: 4, from: 'me', type: 'text', text: 'Listening to that twice. You have a way of making things feel easy.', ts: Date.now() - 2800000 },
-  { id: 5, from: 'them', type: 'text', text: 'That means something, coming from you.', ts: Date.now() - 2600000 },
-];
+// Map DB message → UI message shape for MessageBubble
+function toUIMessage(m: DBMessage, myId: string, matchId: number): Message {
+  return {
+    id: m.id as unknown as number,
+    matchId,
+    from: m.sender_id === myId ? 'me' : 'them',
+    type: m.type as Message['type'],
+    text: m.content ?? undefined,
+    ts: new Date(m.created_at).getTime(),
+  };
+}
 
 export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const { profile } = route.params;
-  const matchId = profile.id;
+  // matchId may be a real UUID from backend or numeric from mock navigation
+  const matchIdStr: string = (route.params as any).matchId ?? String(profile.id);
+  const matchIdNum = profile.id;
+
   const codename = getCodename(profile.id);
   const displayName = profile.isVeiled ? codename : (profile.realName ?? codename);
 
   const { detected: screenshotWarn } = useScreenshotDetection();
   const { addMessage, purgeChat } = useChatStore();
-  const storeMessages = useChatStore((s) => s.messages[matchId] ?? []);
+  const storeMessages = useChatStore((s) => s.messages[matchIdStr] ?? []);
 
-  const [localMsgs, setLocalMsgs] = useState<Message[]>(
-    INIT_MSGS.map((m) => ({ ...m, matchId }))
-  );
+  const [myUserId, setMyUserId] = useState('');
   const [input, setInput] = useState('');
   const [showMedia, setShowMedia] = useState(false);
   const [showTimer, setShowTimer] = useState(false);
@@ -53,14 +63,35 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const [showRevealBanner, setShowRevealBanner] = useState(profile.revealState === 'pending');
   const [voiceRec, setVoiceRec] = useState(false);
   const [voiceSec, setVoiceSec] = useState(0);
+  const [wingmanLoading, setWingmanLoading] = useState(false);
   const voiceTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
-  const allMsgs = [...localMsgs, ...storeMessages];
+  useEffect(() => {
+    getCurrentUser().then((u) => setMyUserId(u?.id ?? ''));
+  }, []);
+
+  // ── Realtime chat hook (only when we have a real UUID match id) ──
+  const isUUID = /^[0-9a-f-]{36}$/.test(matchIdStr);
+  const { messages: realtimeMessages, sendText: sendTextAPI, markMessageViewed } = useChat({
+    matchId: matchIdStr,
+    myProfileId: myUserId,
+  });
+
+  // Convert DB messages to UI shape for rendering
+  const dbUIMessages: Message[] = realtimeMessages.map((m) => toUIMessage(m, myUserId, matchIdNum));
+
+  // Local messages (from current session before DB syncs)
+  const [localMsgs, setLocalMsgs] = useState<Message[]>([]);
+
+  // Merge: DB messages take priority; show local ones optimistically until they appear
+  const allMsgs = isUUID
+    ? [...dbUIMessages, ...storeMessages.filter((sm) => !dbUIMessages.some((d) => String(d.id) === String(sm.id)))]
+    : [...localMsgs, ...storeMessages];
 
   useEffect(() => {
     scrollRef.current?.scrollToEnd({ animated: true });
-  }, [allMsgs, showWingman]);
+  }, [allMsgs.length, showWingman]);
 
   const startVoice = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
@@ -73,38 +104,110 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
     if (voiceTimer.current) clearInterval(voiceTimer.current);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setVoiceRec(false);
-    addMessage(matchId, {
-      id: Date.now(),
-      matchId,
-      from: 'me',
+    const duration = `0:${String(voiceSec).padStart(2, '0')}`;
+    // Optimistic local add
+    addMessage(matchIdStr, {
+      id: Date.now().toString(),
+      match_id: matchIdStr,
+      sender_id: myUserId,
       type: 'voice',
-      duration: `0:${String(voiceSec).padStart(2, '0')}`,
-      ts: Date.now(),
+      content: null,
+      media_url: null,
+      vanish_after_seconds: null,
+      viewed_at: null,
+      vanished_at: null,
+      created_at: new Date().toISOString(),
     });
     setVoiceSec(0);
   };
 
-  const sendText = (t?: string) => {
+  const sendText = async (t?: string) => {
     const txt = t ?? input;
     if (!txt.trim()) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    addMessage(matchId, { id: Date.now(), matchId, from: 'me', type: 'text', text: txt, ts: Date.now() });
     setInput('');
     setShowWingman(false);
+
+    if (isUUID && myUserId) {
+      // Send via backend (Realtime will add it to the list)
+      sendTextAPI(txt).catch(console.error);
+    } else {
+      // Fallback: local only
+      addMessage(matchIdStr, {
+        id: Date.now().toString(),
+        match_id: matchIdStr,
+        sender_id: myUserId,
+        type: 'text',
+        content: txt,
+        media_url: null,
+        vanish_after_seconds: null,
+        viewed_at: null,
+        vanished_at: null,
+        created_at: new Date().toISOString(),
+      });
+    }
   };
 
   const sendMedia = (type: 'image' | 'video') => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    addMessage(matchId, { id: Date.now(), matchId, from: 'me', type, timer, ts: Date.now() });
+    addMessage(matchIdStr, {
+      id: Date.now().toString(),
+      match_id: matchIdStr,
+      sender_id: myUserId,
+      type,
+      content: null,
+      media_url: null,
+      vanish_after_seconds: timer.sec,
+      viewed_at: null,
+      vanished_at: null,
+      created_at: new Date().toISOString(),
+    });
     setShowMedia(false);
   };
 
-  const handlePurge = () => {
+  const handlePurge = async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-    purgeChat(matchId);
+    if (isUUID) {
+      try {
+        await purgeSession(matchIdStr);
+      } catch (err) {
+        console.error('Purge failed:', err);
+      }
+    }
+    purgeChat(matchIdStr);
     setLocalMsgs([]);
     setShowPurge(false);
     setPurgeStep(0);
+  };
+
+  // ── Wingman handlers ────────────────────────────────────
+  const wingmanMessages = allMsgs.map((m) => ({
+    from: m.from,
+    text: m.text ?? '',
+  }));
+
+  const handleWingmanSuggest = async () => {
+    setWingmanLoading(true);
+    try {
+      const result = await getSuggestion(matchIdStr, wingmanMessages);
+      return result.suggestion;
+    } catch {
+      return "I find that genuinely interesting.";
+    } finally {
+      setWingmanLoading(false);
+    }
+  };
+
+  const handleWingmanRephrase = async (draft: string) => {
+    setWingmanLoading(true);
+    try {
+      const result = await rephrase(matchIdStr, wingmanMessages, draft);
+      return result.suggestion;
+    } catch {
+      return draft;
+    } finally {
+      setWingmanLoading(false);
+    }
   };
 
   return (
@@ -112,7 +215,6 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
       style={styles.root}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      {/* Screenshot warning */}
       {screenshotWarn && (
         <View style={styles.screenshotWarn}>
           <Text style={{ fontSize: 16 }}>⚠️</Text>
@@ -141,9 +243,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
           </Text>
         </View>
         <Sq
-          size={36}
-          radius={13}
-          color={C.blush}
+          size={36} radius={13} color={C.blush}
           onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); setShowPurge(true); }}
           fontSize={15}
         >
@@ -151,7 +251,6 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
         </Sq>
       </View>
 
-      {/* Reveal banner */}
       {showRevealBanner && (
         <View style={styles.revealBanner}>
           <Text style={styles.revealText}>◎ Reveal request sent · Waiting for {displayName}</Text>
@@ -172,7 +271,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
           <Text style={styles.connectedText}>✦ Connected · Messages vanish in 48h</Text>
         </View>
         {allMsgs.map((m) => (
-          <MessageBubble key={m.id} msg={m} profile={profile} />
+          <MessageBubble key={String(m.id)} msg={m} profile={profile} />
         ))}
       </ScrollView>
 
@@ -183,23 +282,20 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
           onClose={() => setShowWingman(false)}
           onUse={(t) => sendText(t)}
           onEditFirst={(t) => { setInput(t); setShowWingman(false); }}
+          onSuggest={handleWingmanSuggest}
+          onRephrase={handleWingmanRephrase}
+          loading={wingmanLoading}
         />
       )}
 
-      {/* Timer picker */}
       {showTimer && (
         <TimerPicker value={timer} onChange={(t) => { setTimer(t); }} />
       )}
 
-      {/* Media picker */}
       {showMedia && (
         <View style={styles.mediaPicker}>
           {(['image', 'video'] as const).map((type) => (
-            <TouchableOpacity
-              key={type}
-              onPress={() => sendMedia(type)}
-              style={styles.mediaBtn}
-            >
+            <TouchableOpacity key={type} onPress={() => sendMedia(type)} style={styles.mediaBtn}>
               <Text style={{ fontSize: 20 }}>{type === 'image' ? '◈' : '▶'}</Text>
               <Text style={styles.mediaLabel}>{type}</Text>
               <Text style={styles.mediaHint}>Vanishes in {timer.label}</Text>
@@ -256,12 +352,9 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
         {input.trim() ? (
           <Sq
             size={40} radius={14}
-            bg={profile.accentColor}
-            border="transparent"
-            color={C.obsidian}
-            glow={profile.accentColor}
-            fontSize={18}
-            onPress={() => sendText()}
+            bg={profile.accentColor} border="transparent"
+            color={C.obsidian} glow={profile.accentColor}
+            fontSize={18} onPress={() => sendText()}
           >
             ↑
           </Sq>
@@ -271,8 +364,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
             bg={voiceRec ? C.blushDim : 'transparent'}
             border={voiceRec ? C.blush : C.border}
             color={voiceRec ? C.blush : C.muted}
-            fontSize={16}
-            glow={voiceRec ? C.blush : undefined}
+            fontSize={16} glow={voiceRec ? C.blush : undefined}
             onPress={voiceRec ? stopVoice : startVoice}
           >
             {voiceRec ? `${voiceSec}s` : '♪'}
@@ -285,9 +377,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
         <View style={styles.purgeOverlay}>
           {purgeStep === 0 ? (
             <View style={styles.purgeCard}>
-              <View style={styles.purgeIcon}>
-                <Text style={{ fontSize: 26 }}>🔥</Text>
-              </View>
+              <View style={styles.purgeIcon}><Text style={{ fontSize: 26 }}>🔥</Text></View>
               <Text style={styles.purgeTitle}>Purge Session</Text>
               <Text style={styles.purgeBody}>
                 All messages, media, and this match will be permanently erased.{'\n'}
@@ -327,161 +417,82 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.obsidian },
   screenshotWarn: {
-    position: 'absolute',
-    top: 0, left: 0, right: 0,
-    zIndex: 200,
-    backgroundColor: 'rgba(196,132,122,0.96)',
-    padding: 12,
-    paddingHorizontal: 20,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+    position: 'absolute', top: 0, left: 0, right: 0, zIndex: 200,
+    backgroundColor: 'rgba(196,132,122,0.96)', padding: 12, paddingHorizontal: 20,
+    flexDirection: 'row', alignItems: 'center', gap: 10,
   },
   warnTitle: { fontFamily: 'DMSans-Medium', fontSize: 11, color: C.void },
   warnSub: { fontFamily: 'DMSans', fontSize: 10, color: 'rgba(0,0,0,0.55)' },
   header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingTop: 52,
-    paddingHorizontal: 16,
-    paddingBottom: 12,
-    backgroundColor: C.deep,
-    borderBottomWidth: 1,
-    borderBottomColor: C.border,
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    paddingTop: 52, paddingHorizontal: 16, paddingBottom: 12,
+    backgroundColor: C.deep, borderBottomWidth: 1, borderBottomColor: C.border,
   },
   onlineDot: {
-    position: 'absolute',
-    bottom: 0, right: -1,
-    width: 11, height: 11,
-    borderRadius: 5.5,
-    backgroundColor: C.sage,
-    borderWidth: 2,
-    borderColor: C.deep,
+    position: 'absolute', bottom: 0, right: -1,
+    width: 11, height: 11, borderRadius: 5.5,
+    backgroundColor: C.sage, borderWidth: 2, borderColor: C.deep,
   },
   chatName: { fontFamily: 'CormorantGaramond', fontSize: 18, color: C.cream },
   chatSub: { fontFamily: 'DMSans', fontSize: 9, color: C.ghost, letterSpacing: 0.9, textTransform: 'uppercase' },
   revealBanner: {
-    margin: 10,
-    marginHorizontal: 16,
-    padding: 10,
-    paddingHorizontal: 14,
-    borderRadius: 16,
-    backgroundColor: C.veil,
-    borderWidth: 1,
-    borderColor: C.veilBorder,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    margin: 10, marginHorizontal: 16, padding: 10, paddingHorizontal: 14,
+    borderRadius: 16, backgroundColor: C.veil, borderWidth: 1, borderColor: C.veilBorder,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
   },
   revealText: { fontFamily: 'DMSans', fontSize: 10, color: C.veilColor, letterSpacing: 0.8, flex: 1 },
   messageArea: { flex: 1 },
   messageContent: { padding: 16, paddingBottom: 12 },
-  connectedBadge: {
-    alignItems: 'center',
-    marginBottom: 16,
-  },
+  connectedBadge: { alignItems: 'center', marginBottom: 16 },
   connectedText: {
-    fontFamily: 'DMSans',
-    fontSize: 9,
-    color: C.ghost,
-    letterSpacing: 0.9,
-    textTransform: 'uppercase',
-    backgroundColor: C.elevated,
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 99,
-    borderWidth: 1,
-    borderColor: C.border,
+    fontFamily: 'DMSans', fontSize: 9, color: C.ghost, letterSpacing: 0.9, textTransform: 'uppercase',
+    backgroundColor: C.elevated, paddingHorizontal: 12, paddingVertical: 4,
+    borderRadius: 99, borderWidth: 1, borderColor: C.border,
   },
   mediaPicker: {
-    flexDirection: 'row',
-    gap: 10,
-    padding: 14,
-    paddingHorizontal: 16,
-    backgroundColor: C.deep,
-    borderTopWidth: 1,
-    borderTopColor: C.border,
+    flexDirection: 'row', gap: 10, padding: 14, paddingHorizontal: 16,
+    backgroundColor: C.deep, borderTopWidth: 1, borderTopColor: C.border,
   },
   mediaBtn: {
-    flex: 1,
-    padding: 13,
-    borderRadius: 18,
-    backgroundColor: C.elevated,
-    borderWidth: 1,
-    borderColor: C.border,
-    alignItems: 'center',
-    gap: 5,
+    flex: 1, padding: 13, borderRadius: 18, backgroundColor: C.elevated,
+    borderWidth: 1, borderColor: C.border, alignItems: 'center', gap: 5,
   },
   mediaLabel: { fontFamily: 'DMSans', fontSize: 9, letterSpacing: 0.9, textTransform: 'uppercase', color: C.muted },
   mediaHint: { fontFamily: 'DMSans', fontSize: 9, color: C.ghost },
   inputBar: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 8,
-    padding: 10,
-    paddingHorizontal: 16,
+    flexDirection: 'row', alignItems: 'flex-end', gap: 8,
+    padding: 10, paddingHorizontal: 16,
     paddingBottom: Platform.OS === 'ios' ? 32 : 16,
-    backgroundColor: C.deep,
-    borderTopWidth: 1,
-    borderTopColor: C.border,
+    backgroundColor: C.deep, borderTopWidth: 1, borderTopColor: C.border,
   },
   textInputWrap: {
-    flex: 1,
-    backgroundColor: C.elevated,
-    borderRadius: 18,
-    borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+    flex: 1, backgroundColor: C.elevated, borderRadius: 18,
+    borderWidth: 1, paddingHorizontal: 14, paddingVertical: 11,
   },
   textInput: {
-    fontFamily: 'CormorantGaramond-LightItalic',
-    fontSize: 15,
-    color: C.cream,
-    lineHeight: 20,
-    maxHeight: 80,
+    fontFamily: 'CormorantGaramond-LightItalic', fontSize: 15,
+    color: C.cream, lineHeight: 20, maxHeight: 80,
   },
   purgeOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    zIndex: 300,
-    backgroundColor: 'rgba(5,5,7,0.94)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 28,
+    ...StyleSheet.absoluteFillObject, zIndex: 300,
+    backgroundColor: 'rgba(5,5,7,0.94)', alignItems: 'center', justifyContent: 'center', padding: 28,
   },
   purgeCard: {
-    width: '100%',
-    backgroundColor: C.elevated,
-    borderRadius: 28,
-    borderWidth: 1,
-    borderColor: 'rgba(196,132,122,0.22)',
-    padding: 28,
-    alignItems: 'center',
-    gap: 18,
+    width: '100%', backgroundColor: C.elevated, borderRadius: 28,
+    borderWidth: 1, borderColor: 'rgba(196,132,122,0.22)', padding: 28, alignItems: 'center', gap: 18,
   },
   purgeIcon: {
-    width: 60, height: 60, borderRadius: 20,
-    backgroundColor: C.blushDim,
-    borderWidth: 1, borderColor: 'rgba(196,132,122,0.28)',
-    alignItems: 'center', justifyContent: 'center',
+    width: 60, height: 60, borderRadius: 20, backgroundColor: C.blushDim,
+    borderWidth: 1, borderColor: 'rgba(196,132,122,0.28)', alignItems: 'center', justifyContent: 'center',
   },
   purgeTitle: { fontFamily: 'CormorantGaramond', fontSize: 26, color: C.cream },
   purgeBody: { fontFamily: 'DMSans', fontSize: 12, color: C.muted, lineHeight: 20, textAlign: 'center' },
   purgeActions: { flexDirection: 'row', gap: 10, width: '100%' },
   purgeBtn: { flex: 1, padding: 14, borderRadius: 16, borderWidth: 1, alignItems: 'center' },
-  purgeBtnDestructive: {
-    flex: 2,
-    backgroundColor: C.blushDim,
-    borderColor: 'rgba(196,132,122,0.28)',
-  },
+  purgeBtnDestructive: { flex: 2, backgroundColor: C.blushDim, borderColor: 'rgba(196,132,122,0.28)' },
   purgeDestructiveText: { fontFamily: 'DMSans-Medium', fontSize: 11, color: C.blush, letterSpacing: 0.8 },
   purgeSuccess: { alignItems: 'center' },
   purgeSuccessTitle: { fontFamily: 'CormorantGaramond-Light', fontSize: 28, color: C.cream, marginBottom: 10 },
   purgeSuccessBody: { fontFamily: 'DMSans', fontSize: 12, color: C.muted, lineHeight: 20, maxWidth: 240, textAlign: 'center', marginBottom: 24 },
-  purgeCloseBtn: {
-    paddingHorizontal: 28, paddingVertical: 12,
-    borderRadius: 16,
-    backgroundColor: C.elevated,
-    borderWidth: 1, borderColor: C.border,
-  },
+  purgeCloseBtn: { paddingHorizontal: 28, paddingVertical: 12, borderRadius: 16, backgroundColor: C.elevated, borderWidth: 1, borderColor: C.border },
 });
