@@ -1,0 +1,17 @@
+export const CODENAMES = [
+  'Saffron',
+  'The Architect',
+  'Midnight',
+  'Cashmere',
+  'The Wanderer',
+  'Ivory',
+  'Monsoon',
+  'The Novelist',
+  'Ember',
+  'Silhouette',
+  'The Diplomat',
+  'Dusk',
+  'Alchemy',
+  'The Curator',
+  'Vellichor',
+] as const;
