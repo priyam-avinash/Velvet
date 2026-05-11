@@ -17,6 +17,8 @@ export type OnboardingStep =
 
 export interface Profile {
   id: number;
+  dbId?: string;       // real Supabase UUID — used for all API calls
+  matchId?: string;    // UUID of the match row between this user and the viewer
   age: number;
   city: string;
   mode: Mode;
@@ -57,14 +59,18 @@ export interface TimerOption {
 }
 
 export interface Message {
-  id: number;
-  matchId: number;
+  id: string | number;
+  matchId: string | number;
   from: 'me' | 'them';
   type: MessageType;
   text?: string;
   duration?: string;
   timer?: TimerOption;
   ts: number;
+  /** ms timestamp when the other party opened a media message (from DB viewed_at) */
+  viewedAt?: number;
+  /** seconds until the media vanishes after being opened (from DB vanish_after_seconds) */
+  vanishAfterSec?: number;
 }
 
 export interface UserProfile {
