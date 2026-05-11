@@ -1,18 +1,25 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
   StyleSheet,
   ScrollView,
+  Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import * as Haptics from 'expo-haptics';
+import * as ImagePicker from 'expo-image-picker';
 import { C } from '../../constants/colors';
 import { Tag, VeiledAvatar, RealAvatar } from '../../components/atoms';
 import { useProfileStore } from '../../store/useProfileStore';
+import { useAuthStore } from '../../store/useAuthStore';
 import { MainTabParamList } from '../../navigation/MainTabNavigator';
 import { DecoyScreen } from './DecoyScreen';
+import { signOut, getCurrentUser } from '../../api/auth';
+import { uploadProfilePhoto, getSignedUrl } from '../../api/storage';
+import { captureException } from '../../lib/sentry';
 
 const PROMPTS = [
   { q: 'I unwind by…', a: 'Long drives after midnight with no destination in mind.' },
@@ -28,8 +35,93 @@ const PRIVACY_SETTINGS = [
 ];
 
 export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Profile'>> = () => {
-  const { veilStatus, ghostMode, setVeilStatus, setGhostMode } = useProfileStore();
+  const { veilStatus, ghostMode, photoUri, setVeilStatus, setGhostMode, setPhotoUri } = useProfileStore();
   const [showDecoy, setShowDecoy] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [myUserId, setMyUserId] = useState('');
+
+  useEffect(() => {
+    getCurrentUser().then((u) => setMyUserId(u?.id ?? ''));
+  }, []);
+
+  const pickPhoto = useCallback(async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission needed', 'Allow photo access in Settings to add a profile photo.', [{ text: 'OK' }]);
+      return;
+    }
+
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.85,
+      base64: true,
+    });
+
+    if (!result.canceled && result.assets[0] && result.assets[0].base64) {
+      setUploading(true);
+      try {
+        const path = await uploadProfilePhoto(result.assets[0].base64, myUserId, 'image/jpeg');
+        const signedUrl = await getSignedUrl(path);
+        setPhotoUri(signedUrl);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } catch (e: any) {
+        Alert.alert('Upload failed', e?.message ?? 'Could not upload photo.');
+      } finally {
+        setUploading(false);
+      }
+    }
+  }, [myUserId, setPhotoUri]);
+
+  const takePhoto = useCallback(async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+
+    const { status } = await ImagePicker.requestCameraPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission needed', 'Allow camera access in Settings to take a photo.');
+      return;
+    }
+
+    const result = await ImagePicker.launchCameraAsync({
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.85,
+      base64: true,
+    });
+
+    if (!result.canceled && result.assets[0] && result.assets[0].base64) {
+      setUploading(true);
+      try {
+        const path = await uploadProfilePhoto(result.assets[0].base64, myUserId, 'image/jpeg');
+        const signedUrl = await getSignedUrl(path);
+        setPhotoUri(signedUrl);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } catch (e: any) {
+        Alert.alert('Upload failed', e?.message ?? 'Could not upload photo.');
+      } finally {
+        setUploading(false);
+      }
+    }
+  }, [myUserId, setPhotoUri]);
+
+  const handleEditPhoto = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Alert.alert(
+      photoUri ? 'Change Photo' : 'Add Photo',
+      'Choose how to add your profile photo',
+      [
+        { text: 'Camera', onPress: takePhoto },
+        { text: 'Photo Library', onPress: pickPhoto },
+        photoUri
+          ? { text: 'Remove Photo', style: 'destructive', onPress: () => { setPhotoUri(null); } }
+          : null,
+        { text: 'Cancel', style: 'cancel' },
+      ].filter(Boolean) as any[],
+    );
+  }, [photoUri, pickPhoto, takePhoto, setPhotoUri]);
 
   if (showDecoy) return <DecoyScreen onBack={() => setShowDecoy(false)} />;
 
@@ -41,11 +133,28 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
           <View style={{ position: 'relative' }}>
             {veilStatus
               ? <VeiledAvatar size={76} accent={C.veilColor} />
-              : <RealAvatar size={76} accent={C.gold} />}
-            <TouchableOpacity style={styles.editBtn}>
-              <Text style={{ fontSize: 11, color: C.obsidian }}>✎</Text>
+              : <RealAvatar size={76} accent={C.gold} imageUri={photoUri} />}
+
+            {/* Photo edit button */}
+            <TouchableOpacity
+              onPress={handleEditPhoto}
+              style={styles.editBtn}
+              activeOpacity={0.8}
+              disabled={uploading}
+            >
+              {uploading
+                ? <ActivityIndicator size="small" color={C.obsidian} style={{ transform: [{ scale: 0.6 }] }} />
+                : <Text style={{ fontSize: 11, color: C.obsidian }}>{photoUri ? '✎' : '+'}</Text>}
             </TouchableOpacity>
+
+            {/* Photo label under avatar */}
+            {!veilStatus && !photoUri && (
+              <TouchableOpacity onPress={handleEditPhoto} style={styles.addPhotoLabel}>
+                <Text style={styles.addPhotoText}>Add photo</Text>
+              </TouchableOpacity>
+            )}
           </View>
+
           <View style={{ flex: 1 }}>
             <Text style={[styles.profileName, veilStatus && { fontStyle: 'italic' }]}>
               {veilStatus ? 'Monsoon' : 'Your Name'}
@@ -57,6 +166,15 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
             </View>
           </View>
         </View>
+
+        {/* Veil note */}
+        {veilStatus && (
+          <View style={styles.veilNote}>
+            <Text style={styles.veilNoteText}>
+              ◎ Photo hidden while Veil is on · Disable Veil to show your photo
+            </Text>
+          </View>
+        )}
 
         {/* Toggle row */}
         <View style={styles.toggleRow}>
@@ -102,6 +220,33 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
             </View>
           ))}
         </View>
+
+        {/* Photo section */}
+        {!veilStatus && (
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardTitle}>Profile Photo</Text>
+              <TouchableOpacity onPress={handleEditPhoto}>
+                <Text style={styles.editLink}>{photoUri ? 'Change' : 'Add'}</Text>
+              </TouchableOpacity>
+            </View>
+            <TouchableOpacity
+              onPress={handleEditPhoto}
+              style={styles.photoUploadArea}
+              activeOpacity={0.8}
+            >
+              {photoUri ? (
+                <RealAvatar size={120} accent={C.gold} imageUri={photoUri} />
+              ) : (
+                <View style={styles.photoPlaceholder}>
+                  <Text style={styles.photoPlaceholderIcon}>+</Text>
+                  <Text style={styles.photoPlaceholderText}>Add Profile Photo</Text>
+                  <Text style={styles.photoPlaceholderSub}>Square · 1:1 ratio · Shown after mutual reveal</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Prompts */}
         <View style={styles.card}>
@@ -168,6 +313,77 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
           <Text style={{ fontSize: 16 }}>🛡️</Text>
           <Text style={styles.decoyText}>Activate Decoy Mode</Text>
         </TouchableOpacity>
+
+        {/* Sign out */}
+        <TouchableOpacity
+          onPress={() => {
+            Alert.alert(
+              'Sign out?',
+              'You can return any time with the same email.',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Sign out',
+                  style: 'destructive',
+                  onPress: async () => {
+                    try {
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                      await signOut();
+                      // onAuthStateChange in App.tsx fires SIGNED_OUT and
+                      // resets the auth store, which flips RootNavigator
+                      // back to the onboarding stack.
+                    } catch (e: any) {
+                      captureException(e, { fn: 'ProfileScreen.signOut' });
+                      Alert.alert('Could not sign out', e?.message ?? '');
+                    }
+                  },
+                },
+              ],
+            );
+          }}
+          style={styles.signOutBtn}
+          activeOpacity={0.8}
+        >
+          <Text style={styles.signOutText}>Sign out</Text>
+        </TouchableOpacity>
+
+        {__DEV__ && (
+          <TouchableOpacity
+            onPress={() => {
+              Alert.alert(
+                'Reset swipes?',
+                'Clears all your swipes so seed profiles reappear in discovery.',
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Reset',
+                    style: 'destructive',
+                    onPress: async () => {
+                      const { supabase } = require('../../lib/supabase');
+                      const { data: { user } } = await supabase.auth.getUser();
+                      if (!user) return;
+                      const { error } = await supabase
+                        .from('swipes')
+                        .delete()
+                        .eq('swiper_id', user.id);
+                      if (error) {
+                        Alert.alert('Error', error.message);
+                      } else {
+                        Alert.alert('Done', 'Swipes cleared — refresh the discovery feed.');
+                      }
+                    },
+                  },
+                ],
+              );
+            }}
+            style={[styles.signOutBtn, { borderColor: '#555', marginTop: 8 }]}
+            activeOpacity={0.8}
+          >
+            <Text style={[styles.signOutText, { color: '#888' }]}>⚙ Reset swipes (dev)</Text>
+          </TouchableOpacity>
+        )}
+
+        <View style={{ height: 32 }} />
       </View>
     </ScrollView>
   );
@@ -183,7 +399,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: C.border,
   },
-  avatarRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 16, marginBottom: 20 },
+  avatarRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 16, marginBottom: 16 },
   editBtn: {
     position: 'absolute',
     bottom: -4, right: -4,
@@ -195,19 +411,42 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  addPhotoLabel: {
+    position: 'absolute',
+    bottom: -22,
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+  },
+  addPhotoText: {
+    fontFamily: 'DMSans',
+    fontSize: 9,
+    color: C.gold,
+    letterSpacing: 0.8,
+  },
+  veilNote: {
+    backgroundColor: C.veil,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.veilBorder,
+    padding: 10,
+    paddingHorizontal: 13,
+    marginBottom: 14,
+  },
+  veilNoteText: {
+    fontFamily: 'DMSans',
+    fontSize: 10,
+    color: C.veilColor,
+    letterSpacing: 0.5,
+    lineHeight: 16,
+  },
   profileName: { fontFamily: 'CormorantGaramond', fontSize: 22, color: C.cream, marginBottom: 2 },
   profileMeta: { fontFamily: 'DMSans', fontSize: 10, color: C.ghost, letterSpacing: 0.9, textTransform: 'uppercase', marginBottom: 10 },
   badgeRow: { flexDirection: 'row', gap: 7, flexWrap: 'wrap' },
   toggleRow: { flexDirection: 'row', gap: 10 },
   toggleBtn: {
-    flex: 1,
-    padding: 10,
-    borderRadius: 16,
-    borderWidth: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
+    flex: 1, padding: 10, borderRadius: 16, borderWidth: 1,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7,
   },
   toggleLabel: { fontFamily: 'DMSans', fontSize: 10, letterSpacing: 0.9, textTransform: 'uppercase' },
   content: { padding: 18, paddingBottom: 100, gap: 14 },
@@ -215,8 +454,7 @@ const styles = StyleSheet.create({
   statCard: {
     flex: 1, padding: 14, paddingVertical: 14,
     borderRadius: 18, backgroundColor: C.elevated,
-    borderWidth: 1, borderColor: C.border,
-    alignItems: 'center',
+    borderWidth: 1, borderColor: C.border, alignItems: 'center',
   },
   statNum: { fontFamily: 'CormorantGaramond-Light', fontSize: 24, color: C.cream, marginBottom: 2 },
   statLabel: { fontFamily: 'DMSans', fontSize: 9, color: C.ghost, letterSpacing: 0.9, textTransform: 'uppercase' },
@@ -224,6 +462,41 @@ const styles = StyleSheet.create({
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 14, paddingHorizontal: 16 },
   cardTitle: { fontFamily: 'DMSans', fontSize: 10, color: C.ghost, letterSpacing: 1.2, textTransform: 'uppercase' },
   editLink: { fontFamily: 'DMSans', fontSize: 9, color: C.gold },
+  photoUploadArea: {
+    alignItems: 'center',
+    paddingBottom: 20,
+    paddingTop: 4,
+  },
+  photoPlaceholder: {
+    width: 120, height: 120,
+    borderRadius: 40,
+    backgroundColor: 'rgba(255,255,255,0.04)',
+    borderWidth: 1.5,
+    borderColor: C.border,
+    borderStyle: 'dashed',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  photoPlaceholderIcon: {
+    fontSize: 28,
+    color: C.ghost,
+    lineHeight: 32,
+  },
+  photoPlaceholderText: {
+    fontFamily: 'DMSans',
+    fontSize: 10,
+    color: C.muted,
+    letterSpacing: 0.8,
+  },
+  photoPlaceholderSub: {
+    fontFamily: 'DMSans',
+    fontSize: 9,
+    color: C.ghost,
+    textAlign: 'center',
+    paddingHorizontal: 12,
+    lineHeight: 14,
+  },
   promptItem: { padding: 14, paddingHorizontal: 16 },
   promptDivider: { borderBottomWidth: 1, borderBottomColor: C.border },
   promptQ: { fontFamily: 'DMSans', fontSize: 9, color: C.ghost, letterSpacing: 1.2, textTransform: 'uppercase', marginBottom: 4 },
@@ -237,15 +510,26 @@ const styles = StyleSheet.create({
   privacyLabel: { fontFamily: 'DMSans', fontSize: 12, color: C.muted },
   privacyVal: { fontFamily: 'DMSans', fontSize: 11, color: C.ghost },
   decoyBtn: {
-    padding: 16,
-    borderRadius: 18,
-    backgroundColor: C.blushDim,
-    borderWidth: 1,
+    padding: 16, borderRadius: 18,
+    backgroundColor: C.blushDim, borderWidth: 1,
     borderColor: 'rgba(196,132,122,0.22)',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
   },
   decoyText: { fontFamily: 'DMSans-Medium', fontSize: 11, color: C.blush, letterSpacing: 0.9, textTransform: 'uppercase' },
+  signOutBtn: {
+    marginTop: 16,
+    paddingVertical: 14,
+    alignItems: 'center',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
+    backgroundColor: 'transparent',
+  },
+  signOutText: {
+    fontFamily: 'DMSans',
+    fontSize: 11,
+    color: C.muted,
+    letterSpacing: 1,
+    textTransform: 'uppercase',
+  },
 });
