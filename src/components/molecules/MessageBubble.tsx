@@ -9,17 +9,36 @@ import { useDisappearingMedia } from '../../hooks/useDisappearingMedia';
 interface Props {
   msg: Message;
   profile: Pick<Profile, 'accentColor' | 'isVeiled'>;
+  /** Called when a received media message is first opened. Optional. */
+  onView?: () => void;
 }
 
-export const MessageBubble: React.FC<Props> = ({ msg, profile }) => {
+function fmtCountdown(sec: number): string {
+  if (sec >= 3600) {
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  }
+  if (sec >= 60) return `${Math.floor(sec / 60)}m`;
+  return `${sec}s`;
+}
+
+export const MessageBubble: React.FC<Props> = ({ msg, profile, onView }) => {
   const isMe = msg.from === 'me';
-  const { opened, expired, countdown, open } = useDisappearingMedia(
-    msg.timer?.sec ?? null
-  );
+
+  const { opened, expired, countdown, open } = useDisappearingMedia({
+    durationSec: msg.vanishAfterSec ?? msg.timer?.sec ?? null,
+    alreadyViewedAt: msg.viewedAt,
+  });
 
   const bubbleRadius = isMe
     ? { borderTopLeftRadius: 20, borderTopRightRadius: 20, borderBottomLeftRadius: 20, borderBottomRightRadius: 6 }
     : { borderTopLeftRadius: 20, borderTopRightRadius: 20, borderBottomLeftRadius: 6, borderBottomRightRadius: 20 };
+
+  const handleOpen = () => {
+    open();
+    onView?.();
+  };
 
   return (
     <View style={[styles.row, { justifyContent: isMe ? 'flex-end' : 'flex-start' }]}>
@@ -85,29 +104,35 @@ export const MessageBubble: React.FC<Props> = ({ msg, profile }) => {
                 <Text style={styles.vanishedText}>Vanished</Text>
               </View>
             ) : !opened ? (
-              <TouchableOpacity onPress={open} style={styles.mediaCenter}>
+              <TouchableOpacity onPress={handleOpen} style={styles.mediaCenter}>
                 <Text style={{ fontSize: 26 }}>{msg.type === 'video' ? '▶' : '◈'}</Text>
                 <Text style={styles.tapText}>Tap to view</Text>
-                <Text style={styles.vanishHint}>Vanishes in {msg.timer?.label}</Text>
+                {(msg.vanishAfterSec != null || msg.timer?.label) && (
+                  <Text style={styles.vanishHint}>
+                    Vanishes in {msg.timer?.label ?? fmtCountdown(msg.vanishAfterSec!)}
+                  </Text>
+                )}
               </TouchableOpacity>
             ) : (
               <View style={styles.mediaOpenedOverlay}>
-                <View style={[styles.countdownBadge, { backgroundColor: 'rgba(0,0,0,0.7)' }]}>
-                  <View
-                    style={[
-                      styles.countdownDot,
-                      { backgroundColor: (countdown ?? 0) > 10 ? C.sage : C.blush },
-                    ]}
-                  />
-                  <Text
-                    style={[
-                      styles.countdownText,
-                      { color: (countdown ?? 0) > 10 ? C.sage : C.blush },
-                    ]}
-                  >
-                    {countdown}s
-                  </Text>
-                </View>
+                {countdown != null && countdown > 0 && (
+                  <View style={[styles.countdownBadge, { backgroundColor: 'rgba(0,0,0,0.7)' }]}>
+                    <View
+                      style={[
+                        styles.countdownDot,
+                        { backgroundColor: countdown > 10 ? C.sage : C.blush },
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.countdownText,
+                        { color: countdown > 10 ? C.sage : C.blush },
+                      ]}
+                    >
+                      {fmtCountdown(countdown)}
+                    </Text>
+                  </View>
+                )}
               </View>
             )}
           </View>
