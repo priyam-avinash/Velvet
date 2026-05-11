@@ -58,6 +58,14 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
   const soundRef = useRef<Audio.Sound | null>(null);
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (recTimerRef.current) clearInterval(recTimerRef.current);
+      void soundRef.current?.stopAsync().then(() => soundRef.current?.unloadAsync());
+      void recordingRef.current?.stopAndUnloadAsync();
+    };
+  }, []);
+
   const pickPhoto = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
@@ -204,7 +212,7 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
       sound.setOnPlaybackStatusUpdate((status) => {
         if (status.isLoaded && status.didJustFinish) {
           setIsPlayingVoice(false);
-          sound.unloadAsync();
+          void sound.unloadAsync();
         }
       });
       await sound.playAsync();
