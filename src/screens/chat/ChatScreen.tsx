@@ -1,14 +1,14 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
-  ScrollView,
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { FlashList, FlashListRef } from '@shopify/flash-list';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import * as Haptics from 'expo-haptics';
 import { C } from '../../constants/colors';
@@ -17,40 +17,55 @@ import { Sq, VeiledAvatar, RealAvatar } from '../../components/atoms';
 import { MessageBubble, WingmanPanel, TimerPicker, TIMER_OPTIONS } from '../../components/molecules';
 import { getCodename } from '../../utils/codename';
 import { useScreenshotDetection } from '../../hooks/useScreenshotDetection';
+import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../../store/useChatStore';
 import { RootStackParamList } from '../../navigation/RootNavigator';
 import { useChat } from '../../hooks/useChat';
 import { getCurrentUser } from '../../api/auth';
 import { purgeSession } from '../../api/purge';
-import { getSuggestion, rephrase, soften } from '../../api/wingman';
+import { getSuggestion, rephrase } from '../../api/wingman';
 import type { Message as DBMessage } from '../../types/database';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Chat'>;
 
+function formatVanishLabel(seconds: number): string {
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86400)}d`;
+}
+
 // Map DB message → UI message shape for MessageBubble
-function toUIMessage(m: DBMessage, myId: string, matchId: number): Message {
+function toUIMessage(m: DBMessage, myId: string, matchId: string | number): Message {
   return {
-    id: m.id as unknown as number,
+    id: m.id,
     matchId,
     from: m.sender_id === myId ? 'me' : 'them',
     type: m.type as Message['type'],
     text: m.content ?? undefined,
     ts: new Date(m.created_at).getTime(),
+    vanishAfterSec: m.vanish_after_seconds ?? undefined,
+    viewedAt: m.viewed_at ? new Date(m.viewed_at).getTime() : undefined,
+    timer: m.vanish_after_seconds
+      ? { sec: m.vanish_after_seconds, label: formatVanishLabel(m.vanish_after_seconds) }
+      : undefined,
   };
 }
 
 export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const { profile } = route.params;
-  // matchId may be a real UUID from backend or numeric from mock navigation
   const matchIdStr: string = (route.params as any).matchId ?? String(profile.id);
   const matchIdNum = profile.id;
+  const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(matchIdStr);
 
   const codename = getCodename(profile.id);
   const displayName = profile.isVeiled ? codename : (profile.realName ?? codename);
 
   const { detected: screenshotWarn } = useScreenshotDetection();
-  const { addMessage, purgeChat } = useChatStore();
-  const storeMessages = useChatStore((s) => s.messages[matchIdStr] ?? []);
+
+  // Only need purgeChat from the store — messages come from useChat below
+  const { purgeChat } = useChatStore(
+    useShallow((s) => ({ purgeChat: s.purgeChat })),
+  );
 
   const [myUserId, setMyUserId] = useState('');
   const [input, setInput] = useState('');
@@ -64,129 +79,105 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const [voiceRec, setVoiceRec] = useState(false);
   const [voiceSec, setVoiceSec] = useState(0);
   const [wingmanLoading, setWingmanLoading] = useState(false);
+  // Local optimistic messages for mock (non-UUID) sessions
+  const [localMsgs, setLocalMsgs] = useState<Message[]>([]);
   const voiceTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const scrollRef = useRef<ScrollView>(null);
+  const flashListRef = useRef<FlashListRef<Message>>(null);
 
   useEffect(() => {
     getCurrentUser().then((u) => setMyUserId(u?.id ?? ''));
   }, []);
 
-  // ── Realtime chat hook (only when we have a real UUID match id) ──
-  const isUUID = /^[0-9a-f-]{36}$/.test(matchIdStr);
-  const { messages: realtimeMessages, sendText: sendTextAPI, markMessageViewed } = useChat({
+  // useChat handles all store subscriptions with useShallow internally — no infinite loop
+  const { messages: dbMessages, sendText: sendTextAPI, markMessageViewed } = useChat({
     matchId: matchIdStr,
     myProfileId: myUserId,
   });
 
-  // Convert DB messages to UI shape for rendering
-  const dbUIMessages: Message[] = realtimeMessages.map((m) => toUIMessage(m, myUserId, matchIdNum));
+  // Convert DB messages to UI shape
+  const dbUIMessages: Message[] = dbMessages.map((m) => toUIMessage(m, myUserId, matchIdNum));
 
-  // Local messages (from current session before DB syncs)
-  const [localMsgs, setLocalMsgs] = useState<Message[]>([]);
-
-  // Merge: DB messages take priority; show local ones optimistically until they appear
-  const allMsgs = isUUID
-    ? [...dbUIMessages, ...storeMessages.filter((sm) => !dbUIMessages.some((d) => String(d.id) === String(sm.id)))]
-    : [...localMsgs, ...storeMessages];
+  // Final message list: prefer DB messages when we have a real UUID match
+  const allMsgs: Message[] = isUUID ? dbUIMessages : localMsgs;
 
   useEffect(() => {
-    scrollRef.current?.scrollToEnd({ animated: true });
+    flashListRef.current?.scrollToEnd({ animated: true });
   }, [allMsgs.length, showWingman]);
 
-  const startVoice = () => {
+  const startVoice = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
     setVoiceRec(true);
     setVoiceSec(0);
     voiceTimer.current = setInterval(() => setVoiceSec((s) => s + 1), 1000);
-  };
+  }, []);
 
-  const stopVoice = () => {
+  const stopVoice = useCallback(() => {
     if (voiceTimer.current) clearInterval(voiceTimer.current);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setVoiceRec(false);
-    const duration = `0:${String(voiceSec).padStart(2, '0')}`;
-    // Optimistic local add
-    addMessage(matchIdStr, {
-      id: Date.now().toString(),
-      match_id: matchIdStr,
-      sender_id: myUserId,
-      type: 'voice',
-      content: null,
-      media_url: null,
-      vanish_after_seconds: null,
-      viewed_at: null,
-      vanished_at: null,
-      created_at: new Date().toISOString(),
-    });
     setVoiceSec(0);
-  };
+    // Optimistic local voice message
+    const voiceMsg: Message = {
+      id: Date.now(),
+      matchId: matchIdNum,
+      from: 'me',
+      type: 'voice',
+      ts: Date.now(),
+    };
+    setLocalMsgs((prev) => [...prev, voiceMsg]);
+  }, [matchIdNum]);
 
-  const sendText = async (t?: string) => {
-    const txt = t ?? input;
-    if (!txt.trim()) return;
+  const sendText = useCallback(async (t?: string) => {
+    const txt = (t ?? input).trim();
+    if (!txt) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setInput('');
     setShowWingman(false);
 
     if (isUUID && myUserId) {
-      // Send via backend (Realtime will add it to the list)
       sendTextAPI(txt).catch(console.error);
     } else {
-      // Fallback: local only
-      addMessage(matchIdStr, {
-        id: Date.now().toString(),
-        match_id: matchIdStr,
-        sender_id: myUserId,
+      // Mock / offline: add locally
+      const msg: Message = {
+        id: Date.now(),
+        matchId: matchIdNum,
+        from: 'me',
         type: 'text',
-        content: txt,
-        media_url: null,
-        vanish_after_seconds: null,
-        viewed_at: null,
-        vanished_at: null,
-        created_at: new Date().toISOString(),
-      });
+        text: txt,
+        ts: Date.now(),
+      };
+      setLocalMsgs((prev) => [...prev, msg]);
     }
-  };
+  }, [input, isUUID, myUserId, matchIdNum, sendTextAPI]);
 
-  const sendMedia = (type: 'image' | 'video') => {
+  const sendMedia = useCallback((type: 'image' | 'video') => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    addMessage(matchIdStr, {
-      id: Date.now().toString(),
-      match_id: matchIdStr,
-      sender_id: myUserId,
+    const msg: Message = {
+      id: Date.now(),
+      matchId: matchIdNum,
+      from: 'me',
       type,
-      content: null,
-      media_url: null,
-      vanish_after_seconds: timer.sec,
-      viewed_at: null,
-      vanished_at: null,
-      created_at: new Date().toISOString(),
-    });
+      ts: Date.now(),
+    };
+    setLocalMsgs((prev) => [...prev, msg]);
     setShowMedia(false);
-  };
+  }, [matchIdNum]);
 
-  const handlePurge = async () => {
+  const handlePurge = useCallback(async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     if (isUUID) {
-      try {
-        await purgeSession(matchIdStr);
-      } catch (err) {
-        console.error('Purge failed:', err);
-      }
+      try { await purgeSession(matchIdStr); } catch (err) { console.error('Purge failed:', err); }
     }
     purgeChat(matchIdStr);
     setLocalMsgs([]);
     setShowPurge(false);
     setPurgeStep(0);
-  };
+  }, [isUUID, matchIdStr, purgeChat]);
 
-  // ── Wingman handlers ────────────────────────────────────
-  const wingmanMessages = allMsgs.map((m) => ({
-    from: m.from,
-    text: m.text ?? '',
-  }));
+  // ── Wingman ────────────────────────────────────────────────
+  const wingmanMessages = allMsgs.map((m) => ({ from: m.from, text: m.text ?? '' }));
 
-  const handleWingmanSuggest = async () => {
+  const handleWingmanSuggest = useCallback(async () => {
     setWingmanLoading(true);
     try {
       const result = await getSuggestion(matchIdStr, wingmanMessages);
@@ -196,9 +187,9 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
     } finally {
       setWingmanLoading(false);
     }
-  };
+  }, [matchIdStr, wingmanMessages]);
 
-  const handleWingmanRephrase = async (draft: string) => {
+  const handleWingmanRephrase = useCallback(async (draft: string) => {
     setWingmanLoading(true);
     try {
       const result = await rephrase(matchIdStr, wingmanMessages, draft);
@@ -208,7 +199,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
     } finally {
       setWingmanLoading(false);
     }
-  };
+  }, [matchIdStr, wingmanMessages]);
 
   return (
     <KeyboardAvoidingView
@@ -261,19 +252,30 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
       )}
 
       {/* Messages */}
-      <ScrollView
-        ref={scrollRef}
-        style={styles.messageArea}
+      <FlashList
+        ref={flashListRef}
+        data={allMsgs}
+        keyExtractor={(item) => String(item.id)}
+        renderItem={({ item }) => (
+          <MessageBubble
+            msg={item}
+            profile={profile}
+            onView={
+              item.type !== 'text' && item.from === 'them'
+                ? () => { markMessageViewed(item.id as string).catch(console.error); }
+                : undefined
+            }
+          />
+        )}
         contentContainerStyle={styles.messageContent}
         showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.connectedBadge}>
-          <Text style={styles.connectedText}>✦ Connected · Messages vanish in 48h</Text>
-        </View>
-        {allMsgs.map((m) => (
-          <MessageBubble key={String(m.id)} msg={m} profile={profile} />
-        ))}
-      </ScrollView>
+        ListHeaderComponent={
+          <View style={styles.connectedBadge}>
+            <Text style={styles.connectedText}>✦ Connected · Messages vanish in 48h</Text>
+          </View>
+        }
+        style={styles.messageArea}
+      />
 
       {/* Wingman Panel */}
       {showWingman && (
@@ -289,7 +291,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
       )}
 
       {showTimer && (
-        <TimerPicker value={timer} onChange={(t) => { setTimer(t); }} />
+        <TimerPicker value={timer} onChange={(t) => setTimer(t)} />
       )}
 
       {showMedia && (
