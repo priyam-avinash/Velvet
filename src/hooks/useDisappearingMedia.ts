@@ -1,9 +1,26 @@
+// src/hooks/useDisappearingMedia.ts
 import { useState, useEffect } from 'react';
 
-export const useDisappearingMedia = (durationSec: number | null) => {
-  const [opened, setOpened] = useState(false);
-  const [expired, setExpired] = useState(false);
-  const [countdown, setCountdown] = useState<number | null>(durationSec);
+interface Options {
+  durationSec: number | null;
+  /** ms timestamp — set when the DB already has viewed_at (previous session) */
+  alreadyViewedAt?: number;
+}
+
+export const useDisappearingMedia = ({ durationSec, alreadyViewedAt }: Options) => {
+  const alreadyExpired =
+    alreadyViewedAt != null && durationSec != null
+      ? Date.now() > alreadyViewedAt + durationSec * 1000
+      : false;
+
+  const initialRemaining =
+    alreadyViewedAt != null && durationSec != null
+      ? Math.max(0, durationSec - Math.floor((Date.now() - alreadyViewedAt) / 1000))
+      : durationSec;
+
+  const [opened, setOpened] = useState(alreadyViewedAt != null);
+  const [expired, setExpired] = useState(alreadyExpired);
+  const [countdown, setCountdown] = useState<number | null>(initialRemaining);
 
   useEffect(() => {
     if (!opened || countdown === null) return;
