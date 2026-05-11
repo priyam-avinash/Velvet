@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -18,7 +18,10 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { MainTabParamList } from '../../navigation/MainTabNavigator';
 import { DecoyScreen } from './DecoyScreen';
 import { signOut, getCurrentUser } from '../../api/auth';
-import { uploadProfilePhoto, getSignedUrl } from '../../api/storage';
+import { uploadProfilePhoto, getSignedUrl, uploadVoiceIntro } from '../../api/storage';
+import { Audio } from 'expo-av';
+import { VoiceWaveform } from '../../components/molecules';
+import { updateProfile } from '../../api/profiles';
 import { captureException } from '../../lib/sentry';
 
 const PROMPTS = [
@@ -43,6 +46,17 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
   useEffect(() => {
     getCurrentUser().then((u) => setMyUserId(u?.id ?? ''));
   }, []);
+
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [recordingUri, setRecordingUri] = useState<string | null>(null);
+  const [isPlayingVoice, setIsPlayingVoice] = useState(false);
+  const [uploadingVoice, setUploadingVoice] = useState(false);
+  const [voiceSaved, setVoiceSaved] = useState(false);
+
+  const recordingRef = useRef<Audio.Recording | null>(null);
+  const soundRef = useRef<Audio.Sound | null>(null);
+  const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const pickPhoto = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -122,6 +136,99 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
       ].filter(Boolean) as any[],
     );
   }, [photoUri, pickPhoto, takePhoto, setPhotoUri]);
+
+  const stopRecording = useCallback(async () => {
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    const rec = recordingRef.current;
+    if (!rec) return;
+    try {
+      await rec.stopAndUnloadAsync();
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
+      const uri = rec.getURI();
+      setRecordingUri(uri ?? null);
+      setVoiceSaved(false);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    } catch (e: any) {
+      Alert.alert('Recording error', e?.message ?? 'Could not stop recording.');
+    } finally {
+      recordingRef.current = null;
+      setIsRecording(false);
+      setRecordingSec(0);
+    }
+  }, []);
+
+  const startRecording = useCallback(async () => {
+    try {
+      const { status } = await Audio.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission needed', 'Allow microphone access in Settings to record a voice intro.');
+        return;
+      }
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
+      const { recording } = await Audio.Recording.createAsync(
+        Audio.RecordingOptionsPresets.HIGH_QUALITY,
+      );
+      recordingRef.current = recording;
+      setIsRecording(true);
+      setRecordingSec(0);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+
+      recTimerRef.current = setInterval(() => {
+        setRecordingSec((s) => {
+          if (s >= 59) {
+            stopRecording();
+            return s;
+          }
+          return s + 1;
+        });
+      }, 1000);
+    } catch (e: any) {
+      Alert.alert('Recording error', e?.message ?? 'Could not start recording.');
+    }
+  }, [stopRecording]);
+
+  const playVoice = useCallback(async () => {
+    if (!recordingUri) return;
+    if (isPlayingVoice) {
+      await soundRef.current?.stopAsync();
+      setIsPlayingVoice(false);
+      return;
+    }
+    try {
+      const { sound } = await Audio.Sound.createAsync({ uri: recordingUri });
+      soundRef.current = sound;
+      setIsPlayingVoice(true);
+      sound.setOnPlaybackStatusUpdate((status) => {
+        if (status.isLoaded && status.didJustFinish) {
+          setIsPlayingVoice(false);
+          sound.unloadAsync();
+        }
+      });
+      await sound.playAsync();
+    } catch (e: any) {
+      Alert.alert('Playback error', e?.message ?? 'Could not play recording.');
+      setIsPlayingVoice(false);
+    }
+  }, [recordingUri, isPlayingVoice]);
+
+  const uploadVoice = useCallback(async () => {
+    if (!recordingUri || !myUserId) return;
+    setUploadingVoice(true);
+    try {
+      const path = await uploadVoiceIntro(recordingUri, myUserId);
+      const signedUrl = await getSignedUrl(path);
+      await updateProfile({ voice_intro_url: signedUrl });
+      setVoiceSaved(true);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (e: any) {
+      Alert.alert('Upload failed', e?.message ?? 'Could not save voice intro.');
+    } finally {
+      setUploadingVoice(false);
+    }
+  }, [recordingUri, myUserId]);
 
   if (showDecoy) return <DecoyScreen onBack={() => setShowDecoy(false)} />;
 
@@ -221,31 +328,87 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
           ))}
         </View>
 
-        {/* Photo section */}
+        {/* Photo + Voice intro section */}
         {!veilStatus && (
-          <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Profile Photo</Text>
-              <TouchableOpacity onPress={handleEditPhoto}>
-                <Text style={styles.editLink}>{photoUri ? 'Change' : 'Add'}</Text>
+          <>
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <Text style={styles.cardTitle}>Profile Photo</Text>
+                <TouchableOpacity onPress={handleEditPhoto}>
+                  <Text style={styles.editLink}>{photoUri ? 'Change' : 'Add'}</Text>
+                </TouchableOpacity>
+              </View>
+              <TouchableOpacity
+                onPress={handleEditPhoto}
+                style={styles.photoUploadArea}
+                activeOpacity={0.8}
+              >
+                {photoUri ? (
+                  <RealAvatar size={120} accent={C.gold} imageUri={photoUri} />
+                ) : (
+                  <View style={styles.photoPlaceholder}>
+                    <Text style={styles.photoPlaceholderIcon}>+</Text>
+                    <Text style={styles.photoPlaceholderText}>Add Profile Photo</Text>
+                    <Text style={styles.photoPlaceholderSub}>Square · 1:1 ratio · Shown after mutual reveal</Text>
+                  </View>
+                )}
               </TouchableOpacity>
             </View>
-            <TouchableOpacity
-              onPress={handleEditPhoto}
-              style={styles.photoUploadArea}
-              activeOpacity={0.8}
-            >
-              {photoUri ? (
-                <RealAvatar size={120} accent={C.gold} imageUri={photoUri} />
-              ) : (
-                <View style={styles.photoPlaceholder}>
-                  <Text style={styles.photoPlaceholderIcon}>+</Text>
-                  <Text style={styles.photoPlaceholderText}>Add Profile Photo</Text>
-                  <Text style={styles.photoPlaceholderSub}>Square · 1:1 ratio · Shown after mutual reveal</Text>
-                </View>
-              )}
-            </TouchableOpacity>
-          </View>
+
+            {/* Voice intro card */}
+            <View style={styles.card}>
+              <View style={styles.cardHeader}>
+                <Text style={styles.cardTitle}>Voice Intro</Text>
+                {recordingUri && !isRecording && (
+                  <TouchableOpacity onPress={() => { setRecordingUri(null); setVoiceSaved(false); }}>
+                    <Text style={styles.editLink}>Re-record</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              <View style={styles.voiceCardBody}>
+                {isRecording ? (
+                  <TouchableOpacity onPress={stopRecording} style={styles.voiceRecordBtn} activeOpacity={0.8}>
+                    <View style={[styles.voiceRecordDot, { backgroundColor: C.blush }]} />
+                    <Text style={[styles.voiceRecordLabel, { color: C.blush }]}>{recordingSec}s · tap to stop</Text>
+                  </TouchableOpacity>
+                ) : recordingUri ? (
+                  <View style={styles.voicePlayRow}>
+                    <TouchableOpacity onPress={playVoice} style={styles.voicePlayBtn} activeOpacity={0.8}>
+                      <Text style={{ color: C.obsidian, fontSize: 14 }}>{isPlayingVoice ? '■' : '▶'}</Text>
+                    </TouchableOpacity>
+                    <VoiceWaveform isPlaying={isPlayingVoice} />
+                    {!voiceSaved && (
+                      <TouchableOpacity
+                        onPress={uploadVoice}
+                        disabled={uploadingVoice}
+                        style={styles.voiceUploadBtn}
+                        activeOpacity={0.8}
+                      >
+                        {uploadingVoice
+                          ? <ActivityIndicator size="small" color={C.obsidian} style={{ transform: [{ scale: 0.7 }] }} />
+                          : <Text style={{ color: C.obsidian, fontSize: 12 }}>↑</Text>}
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                ) : (
+                  <TouchableOpacity onPress={startRecording} style={styles.voiceStartRow} activeOpacity={0.8}>
+                    <View style={styles.voiceStartBtn}>
+                      <Text style={{ fontSize: 18, color: C.gold }}>♪</Text>
+                    </View>
+                    <View>
+                      <Text style={styles.voiceStartLabel}>Record a voice intro</Text>
+                      <Text style={styles.voiceStartSub}>Max 60 seconds · Heard before reveal</Text>
+                    </View>
+                  </TouchableOpacity>
+                )}
+
+                {voiceSaved && (
+                  <Text style={styles.voiceSavedLabel}>✓ Saved to your profile</Text>
+                )}
+              </View>
+            </View>
+          </>
         )}
 
         {/* Prompts */}
@@ -531,5 +694,83 @@ const styles = StyleSheet.create({
     color: C.muted,
     letterSpacing: 1,
     textTransform: 'uppercase',
+  },
+  voiceCardBody: {
+    padding: 16,
+    gap: 12,
+  },
+  voiceRecordBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 16,
+    backgroundColor: C.blushDim,
+    borderWidth: 1,
+    borderColor: 'rgba(196,132,122,0.28)',
+  },
+  voiceRecordDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  voiceRecordLabel: {
+    fontFamily: 'DMSans',
+    fontSize: 11,
+    letterSpacing: 0.8,
+  },
+  voicePlayRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  voicePlayBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: C.gold,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceUploadBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: C.gold,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceStartRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  voiceStartBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 15,
+    backgroundColor: C.goldDim,
+    borderWidth: 1,
+    borderColor: C.borderGold,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voiceStartLabel: {
+    fontFamily: 'DMSans',
+    fontSize: 13,
+    color: C.cream,
+  },
+  voiceStartSub: {
+    fontFamily: 'DMSans',
+    fontSize: 10,
+    color: C.ghost,
+    marginTop: 2,
+  },
+  voiceSavedLabel: {
+    fontFamily: 'DMSans',
+    fontSize: 10,
+    color: C.sage,
+    letterSpacing: 0.8,
+    textAlign: 'center',
   },
 });
