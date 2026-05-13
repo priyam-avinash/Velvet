@@ -21,7 +21,7 @@ import { signOut, getCurrentUser } from '../../api/auth';
 import { uploadProfilePhoto, getSignedUrl, uploadVoiceIntro } from '../../api/storage';
 import { Audio } from 'expo-av';
 import { VoiceWaveform } from '../../components/molecules';
-import { updateProfile } from '../../api/profiles';
+import { updateProfile, getMyProfile } from '../../api/profiles';
 import { captureException } from '../../lib/sentry';
 
 const PROMPTS = [
@@ -42,9 +42,21 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
   const [showDecoy, setShowDecoy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [myUserId, setMyUserId] = useState('');
+  const [codename, setCodename] = useState('');
+  const [profileAge, setProfileAge] = useState<number | null>(null);
+  const [profileCity, setProfileCity] = useState('');
 
   useEffect(() => {
-    getCurrentUser().then((u) => setMyUserId(u?.id ?? ''));
+    getCurrentUser().then((u) => {
+      setMyUserId(u?.id ?? '');
+      if (u?.id) {
+        getMyProfile().then((p) => {
+          setCodename(p.codename ?? '');
+          setProfileAge(p.age ?? null);
+          setProfileCity(p.city ?? '');
+        }).catch(() => {}); // silently ignore if profile not loaded
+      }
+    });
   }, []);
 
   const [isRecording, setIsRecording] = useState(false);
@@ -272,9 +284,9 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
 
           <View style={{ flex: 1 }}>
             <Text style={[styles.profileName, veilStatus && { fontStyle: 'italic' }]}>
-              {veilStatus ? 'Monsoon' : 'Your Name'}
+              {veilStatus ? (codename || 'Veiled') : (codename || 'Your Name')}
             </Text>
-            <Text style={styles.profileMeta}>31 · Bandra, Mumbai · ◈◈◈</Text>
+            <Text style={styles.profileMeta}>{[profileAge != null ? String(profileAge) : null, profileCity || null].filter(Boolean).join(' · ')}{profileAge != null || profileCity ? ' · ' : ''}◈◈◈</Text>
             <View style={styles.badgeRow}>
               <Tag color={C.goldLight} bg={C.goldDim} border={C.borderGold}>✦ Obsidian Member</Tag>
               <Tag color={C.sage} bg={C.sageDim} border="rgba(122,196,140,0.25)">✓ Verified</Tag>
@@ -294,8 +306,8 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
         {/* Toggle row */}
         <View style={styles.toggleRow}>
           {[
-            { label: 'Veil', on: veilStatus, toggle: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setVeilStatus(!veilStatus); }, icon: '◎', color: C.veilColor, bg: C.veil, border: C.veilBorder },
-            { label: 'Ghost', on: ghostMode, toggle: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setGhostMode(!ghostMode); }, icon: '👻', color: '#B09CE8', bg: 'rgba(160,140,220,0.14)', border: 'rgba(160,140,220,0.28)' },
+            { label: 'Veil', on: veilStatus, toggle: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); const next = !veilStatus; setVeilStatus(next); updateProfile({ veil_enabled: next }).catch((err) => captureException(err, { ctx: 'veil toggle' })); }, icon: '◎', color: C.veilColor, bg: C.veil, border: C.veilBorder },
+            { label: 'Ghost', on: ghostMode, toggle: () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); const next = !ghostMode; setGhostMode(next); updateProfile({ ghost_mode: next }).catch((err) => captureException(err, { ctx: 'ghost toggle' })); }, icon: '👻', color: '#B09CE8', bg: 'rgba(160,140,220,0.14)', border: 'rgba(160,140,220,0.28)' },
           ].map((t) => (
             <TouchableOpacity
               key={t.label}
