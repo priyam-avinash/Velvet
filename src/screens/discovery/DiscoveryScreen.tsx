@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -25,26 +25,25 @@ import { getCodename } from '../../utils/codename';
 import { useMatchStore } from '../../store/useMatchStore';
 import { MainTabParamList } from '../../navigation/MainTabNavigator';
 import { getDiscoveryFeed, type DiscoveryProfile } from '../../api/profiles';
-import { swipe, requestReveal } from '../../api/matches';
+import { swipe } from '../../api/matches';
 import { getCurrentUser } from '../../api/auth';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 const THRESHOLD = 85;
 
 const TIER_MAP: Record<string, { label: string; color: string }> = {
-  velvet: { label: 'Velvet Black', color: C.gold },
-  obsidian: { label: 'Obsidian', color: '#A0A0C0' },
-  onyx: { label: 'Onyx', color: '#707088' },
-  pearl: { label: 'Pearl', color: C.ghost },
+  velvet:   { label: 'Velvet Black', color: C.gold },
+  obsidian: { label: 'Obsidian',     color: '#A0A0C0' },
+  onyx:     { label: 'Onyx',         color: '#707088' },
+  pearl:    { label: 'Pearl',        color: C.ghost },
 };
 
 const FILTERS = ['All', 'Discreet', 'Acquaintance', 'Veiled', 'Verified', 'Nearby'];
 
-// Map DB profile → UI Profile shape so existing components work unchanged
 function toUIProfile(p: DiscoveryProfile, index: number): Profile {
   return {
-    id: index,                       // UI uses numeric id for codename/key only
-    dbId: p.id,                      // real UUID for API calls
+    id: index,
+    dbId: p.id,
     age: p.age ?? 0,
     city: p.city ?? '',
     mode: p.mode as Profile['mode'],
@@ -62,10 +61,59 @@ function toUIProfile(p: DiscoveryProfile, index: number): Profile {
   };
 }
 
+const MOCK_PROFILES: Profile[] = [
+  {
+    id: 0, age: 31, city: 'Bandra, Mumbai', mode: 'discreet', tier: 'obsidian',
+    accentColor: C.blush, gradient: '', lifestyle: 3, verified: true, hasVoice: true,
+    isVeiled: true, revealState: 'none', commStyle: 'Slow burn',
+    openTo: ['Deep conversation', 'Weekend escapes', 'Emotional connection'],
+    prompts: [
+      { q: 'I unwind by…', a: 'Long drives after midnight with no destination in mind.' },
+      { q: 'What I value most…', a: "Silence that doesn't feel awkward. Rare thing." },
+    ],
+  },
+  {
+    id: 1, age: 44, city: 'Lutyens, Delhi', mode: 'acquaintance', tier: 'velvet',
+    accentColor: C.gold, gradient: '', lifestyle: 4, verified: true, hasVoice: false,
+    isVeiled: false, revealState: 'revealed', realName: 'Arjun M.', commStyle: 'Direct',
+    openTo: ['Gifting', 'Travel', 'Mentorship'],
+    prompts: [
+      { q: 'My ideal evening…', a: 'Private table, single malt, no phones.' },
+    ],
+  },
+  {
+    id: 2, age: 28, city: 'Koramangala, Bangalore', mode: 'acquaintance', tier: 'onyx',
+    accentColor: '#7FB5A0', gradient: '', lifestyle: 3, verified: false, hasVoice: true,
+    isVeiled: true, revealState: 'none', commStyle: 'Playful',
+    openTo: ['Experiences', 'Mentorship', 'Discretion first'],
+    prompts: [
+      { q: 'Selective about…', a: 'Energy. I can tell in the first five minutes.' },
+    ],
+  },
+  {
+    id: 3, age: 36, city: 'Juhu, Mumbai', mode: 'discreet', tier: 'velvet',
+    accentColor: '#9B8FE0', gradient: '', lifestyle: 4, verified: true, hasVoice: false,
+    isVeiled: true, revealState: 'none', commStyle: 'Intense',
+    openTo: ['Art', 'Philosophy', 'Slow mornings'],
+    prompts: [
+      { q: 'My perfect day…', a: 'Starts with rain and ends with honesty.' },
+    ],
+  },
+  {
+    id: 4, age: 29, city: 'Indiranagar, Bangalore', mode: 'acquaintance', tier: 'pearl',
+    accentColor: '#7FB5A0', gradient: '', lifestyle: 2, verified: false, hasVoice: true,
+    isVeiled: false, revealState: 'revealed', realName: 'Priya K.', commStyle: 'Warm',
+    openTo: ['Deep conversation', 'Experiences', 'Fitness'],
+    prompts: [
+      { q: 'I notice…', a: 'How people treat strangers. Says everything.' },
+    ],
+  },
+];
+
 export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Discover'>> = ({
   navigation,
 }) => {
-  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [allProfiles, setAllProfiles] = useState<Profile[]>([]);
   const [dbProfiles, setDbProfiles] = useState<DiscoveryProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [idx, setIdx] = useState(0);
@@ -73,6 +121,7 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
   const [ghost, setGhost] = useState(false);
   const [activePrompt, setActivePrompt] = useState(0);
   const [matchProfile, setMatchProfile] = useState<Profile | null>(null);
+  const [matchedId, setMatchedId] = useState<string | undefined>(undefined);
   const [showRevealModal, setShowRevealModal] = useState(false);
   const [revealSent, setRevealSent] = useState(false);
   const [myUserId, setMyUserId] = useState('');
@@ -80,18 +129,44 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
   const addMatch = useMatchStore((s) => s.addMatch);
   const sendRevealRequest = useMatchStore((s) => s.sendRevealRequest);
 
-  // ── Load feed from backend ───────────────────────────────
+  // ── Load feed ───────────────────────────────────────────────
   useEffect(() => {
-    Promise.all([getDiscoveryFeed(50), getCurrentUser()]).then(([feed, user]) => {
-      const mapped = feed.map((p, i) => toUIProfile(p, i));
-      setDbProfiles(feed);
-      setProfiles(mapped);
-      setMyUserId(user?.id ?? '');
-    }).catch(console.error).finally(() => setLoading(false));
+    getCurrentUser()
+      .then((user) => {
+        setMyUserId(user?.id ?? '');
+        return getDiscoveryFeed(50);
+      })
+      .then((feed) => {
+        setDbProfiles(feed);
+        setAllProfiles(feed.map((p, i) => toUIProfile(p, i)));
+      })
+      .catch((err) => {
+        console.warn('Discovery feed unavailable, using mock data:', err.message);
+        setAllProfiles(MOCK_PROFILES);
+      })
+      .finally(() => setLoading(false));
   }, []);
 
-  const profile = profiles[idx % Math.max(profiles.length, 1)];
-  const dbProfile = dbProfiles[idx % Math.max(dbProfiles.length, 1)];
+  // ── Filter profiles based on active filter ──────────────────
+  const profiles = useMemo(() => {
+    if (filter === 'All') return allProfiles;
+    if (filter === 'Discreet')     return allProfiles.filter((p) => p.mode === 'discreet');
+    if (filter === 'Acquaintance') return allProfiles.filter((p) => p.mode === 'acquaintance');
+    if (filter === 'Veiled')       return allProfiles.filter((p) => p.isVeiled);
+    if (filter === 'Verified')     return allProfiles.filter((p) => p.verified);
+    if (filter === 'Nearby')       return allProfiles; // location-based — show all for now
+    return allProfiles;
+  }, [allProfiles, filter]);
+
+  // Reset idx when filter changes so we start from first matching profile
+  useEffect(() => { setIdx(0); setActivePrompt(0); }, [filter]);
+
+  const profile = profiles[idx] ?? null;
+  // Find matching dbProfile by dbId
+  const dbProfile = useMemo(
+    () => dbProfiles.find((p) => p.id === profile?.dbId) ?? null,
+    [dbProfiles, profile],
+  );
   const codename = profile ? getCodename(profile.id) : '';
   const displayName = profile?.isVeiled ? codename : (profile?.realName ?? codename);
   const tier = profile ? (TIER_MAP[profile.tier] ?? TIER_MAP.pearl) : TIER_MAP.pearl;
@@ -100,32 +175,108 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
   const startX = useRef(0);
   const isDragging = useRef(false);
 
-  const panResponder = PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onPanResponderGrant: (e) => {
-      startX.current = e.nativeEvent.pageX;
-      isDragging.current = true;
-    },
-    onPanResponderMove: (e) => {
-      translateX.value = e.nativeEvent.pageX - startX.current;
-    },
-    onPanResponderRelease: () => {
-      isDragging.current = false;
-      const val = translateX.value;
-      if (val > THRESHOLD) {
-        runOnJS(handleConnect)();
-      } else if (val < -THRESHOLD) {
-        runOnJS(handlePass)();
-      }
-      translateX.value = withSpring(0, { damping: 20, stiffness: 200 });
-    },
-  });
+  // ── Actions ─────────────────────────────────────────────────
+  // Advance to next profile
+  const advanceProfile = useCallback(() => {
+    setIdx((i) => i + 1);
+    setActivePrompt(0);
+  }, []);
+
+  // Go back to previous profile (undo)
+  const goBack = useCallback(() => {
+    setIdx((i) => Math.max(0, i - 1));
+    setActivePrompt(0);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  }, []);
+
+  const handlePass = useCallback(() => {
+    if (!profile) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (dbProfile) {
+      swipe(dbProfile.id, 'pass').catch(console.error);
+    }
+    advanceProfile();
+  }, [profile, dbProfile, advanceProfile]);
+
+  const handleConnect = useCallback(() => {
+    if (!profile) return;
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    // Capture current profile/dbProfile before advancing
+    const currentProfile = profile;
+    const currentDb = dbProfile;
+    // Advance to next card immediately so returning from chat shows fresh profile
+    advanceProfile();
+    addMatch(currentProfile);
+    setMatchProfile(currentProfile);
+    setMatchedId(undefined);
+    if (currentDb) {
+      swipe(currentDb.id, 'like')
+        .then((result) => {
+          if (result.matched && result.matchId) {
+            setMatchedId(result.matchId);
+          }
+        })
+        .catch(console.error);
+    }
+  }, [profile, dbProfile, addMatch, advanceProfile]);
+
+  const handleSuperLike = useCallback(() => {
+    if (!profile) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+    const currentProfile = profile;
+    const currentDb = dbProfile;
+    advanceProfile();
+    addMatch(currentProfile);
+    setMatchProfile(currentProfile);
+    setMatchedId(undefined);
+    if (currentDb) {
+      swipe(currentDb.id, 'like')
+        .then((result) => {
+          if (result.matched && result.matchId) setMatchedId(result.matchId);
+        })
+        .catch(console.error);
+    }
+  }, [profile, dbProfile, addMatch, advanceProfile]);
+
+  const handleRevealRequest = useCallback(() => {
+    if (!profile) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    sendRevealRequest(profile.id, "I'd like to know who you are.");
+    setRevealSent(true);
+  }, [profile, sendRevealRequest]);
+
+  // Use refs so PanResponder always calls the latest handler
+  const handlePassRef = useRef(handlePass);
+  const handleConnectRef = useRef(handleConnect);
+  useEffect(() => { handlePassRef.current = handlePass; }, [handlePass]);
+  useEffect(() => { handleConnectRef.current = handleConnect; }, [handleConnect]);
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderGrant: (e) => {
+        startX.current = e.nativeEvent.pageX;
+        isDragging.current = true;
+      },
+      onPanResponderMove: (e) => {
+        translateX.value = e.nativeEvent.pageX - startX.current;
+      },
+      onPanResponderRelease: () => {
+        isDragging.current = false;
+        const val = translateX.value;
+        if (val > THRESHOLD) {
+          runOnJS(() => handleConnectRef.current())();
+        } else if (val < -THRESHOLD) {
+          runOnJS(() => handlePassRef.current())();
+        }
+        translateX.value = withSpring(0, { damping: 20, stiffness: 200 });
+      },
+    }),
+  ).current;
 
   const cardStyle = useAnimatedStyle(() => {
     const rotate = interpolate(translateX.value, [-150, 0, 150], [-8, 0, 8], Extrapolation.CLAMP);
-    return {
-      transform: [{ translateX: translateX.value }, { rotate: `${rotate}deg` }],
-    };
+    return { transform: [{ translateX: translateX.value }, { rotate: `${rotate}deg` }] };
   });
 
   const likeOpacity = useAnimatedStyle(() => ({
@@ -135,39 +286,7 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
     opacity: interpolate(translateX.value, [-THRESHOLD, 0], [1, 0], Extrapolation.CLAMP),
   }));
 
-  const handleConnect = useCallback(() => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    if (!dbProfile) return;
-    addMatch(profile);
-    setMatchProfile(profile);
-    // Fire API in background
-    swipe(dbProfile.id, 'like')
-      .then((result) => {
-        if (result.matched) {
-          // Match confirmed by backend
-        }
-      })
-      .catch(console.error);
-  }, [dbProfile, profile]);
-
-  const handlePass = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (dbProfile) {
-      swipe(dbProfile.id, 'pass').catch(console.error);
-    }
-    setIdx((i) => i + 1);
-    setActivePrompt(0);
-  }, [dbProfile]);
-
-  const handleRevealRequest = useCallback(() => {
-    if (!dbProfile) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    sendRevealRequest(profile.id, "I'd like to know who you are.");
-    // Wire to backend — match ID needed; use first matched match for this profile
-    requestReveal(dbProfile.id, "I'd like to know who you are.").catch(console.error);
-    setRevealSent(true);
-  }, [dbProfile, profile]);
-
+  // ── Render ───────────────────────────────────────────────────
   if (loading) {
     return (
       <View style={[styles.root, { alignItems: 'center', justifyContent: 'center' }]}>
@@ -176,14 +295,33 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
     );
   }
 
-  if (!profile || profiles.length === 0) {
+  if (!profile || profiles.length === 0 || idx >= profiles.length) {
     return (
-      <View style={[styles.root, { alignItems: 'center', justifyContent: 'center', gap: 12 }]}>
+      <View style={[styles.root, { alignItems: 'center', justifyContent: 'center', gap: 16 }]}>
         <Text style={{ fontFamily: 'CormorantGaramond-Light', fontSize: 22, color: C.cream }}>
-          No more profiles
+          {profiles.length === 0 ? `No ${filter === 'All' ? '' : filter + ' '}profiles` : 'All caught up'}
         </Text>
-        <TouchableOpacity onPress={() => { setLoading(true); setIdx(0); getDiscoveryFeed(50).then((feed) => { setDbProfiles(feed); setProfiles(feed.map(toUIProfile)); }).finally(() => setLoading(false)); }}>
-          <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.gold }}>Refresh</Text>
+        <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.muted, textAlign: 'center', lineHeight: 18 }}>
+          {filter !== 'All' ? 'Try a different filter' : 'Check back later for new connections'}
+        </Text>
+        <TouchableOpacity
+          onPress={() => {
+            if (filter !== 'All') {
+              setFilter('All');
+            } else {
+              setLoading(true);
+              setIdx(0);
+              getDiscoveryFeed(50)
+                .then((feed) => { setDbProfiles(feed); setAllProfiles(feed.map(toUIProfile)); })
+                .catch(() => setAllProfiles(MOCK_PROFILES))
+                .finally(() => setLoading(false));
+            }
+          }}
+          style={{ paddingHorizontal: 20, paddingVertical: 10, borderRadius: 12, backgroundColor: C.goldDim, borderWidth: 1, borderColor: C.borderGold }}
+        >
+          <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.goldLight }}>
+            {filter !== 'All' ? 'Show all' : 'Refresh'}
+          </Text>
         </TouchableOpacity>
       </View>
     );
@@ -210,7 +348,7 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
             <Text style={{ fontSize: 12, opacity: ghost ? 1 : 0.5 }}>👻</Text>
             <Text style={[styles.ghostLabel, ghost && { color: '#B09CE8' }]}>Ghost</Text>
           </TouchableOpacity>
-          <Sq size={38} radius={13} fontSize={15}>⊞</Sq>
+          <Sq size={38} radius={13} fontSize={15} onPress={() => (navigation as any).navigate('Profile')}>⊞</Sq>
         </View>
       </View>
 
@@ -236,8 +374,13 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
 
       {/* Card Stack */}
       <View style={styles.stackContainer}>
-        <View style={[styles.bgCard, { transform: [{ scaleX: 0.94 }, { translateY: 12 }], opacity: 0.35, backgroundColor: C.surface }]} />
-        <View style={[styles.bgCard, { transform: [{ scaleX: 0.97 }, { translateY: 6 }], opacity: 0.6, backgroundColor: C.elevated }]} />
+        {/* Background ghost cards */}
+        {profiles[idx + 1] && (
+          <View style={[styles.bgCard, { transform: [{ scaleX: 0.94 }, { translateY: 12 }], opacity: 0.35, backgroundColor: C.surface }]} />
+        )}
+        {profiles[idx + 1] && (
+          <View style={[styles.bgCard, { transform: [{ scaleX: 0.97 }, { translateY: 6 }], opacity: 0.6, backgroundColor: C.elevated }]} />
+        )}
 
         <Animated.View style={[styles.card, cardStyle]} {...panResponder.panHandlers}>
           <Animated.View style={[styles.swipeLabel, styles.swipeLabelLeft, likeOpacity]}>
@@ -325,29 +468,31 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
             )}
           </View>
 
-          <TouchableOpacity
-            onPress={() => (navigation as any).navigate('Chat', { profile, matchId: dbProfile?.id })}
-            style={[styles.chatBtn, { borderColor: profile.accentColor + '44', backgroundColor: profile.accentColor + '33' }]}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.chatBtnText}>◎ Open Chat</Text>
-          </TouchableOpacity>
+          {/* Chat is only accessible after a match — no button here */}
         </Animated.View>
       </View>
 
       {/* Action Buttons */}
       <View style={styles.actions}>
-        {[
-          { icon: '✕', color: C.blush, size: 50, onPress: handlePass },
-          { icon: '◎', color: '#B09CE8', size: 42, onPress: () => {} },
-          { icon: '✦', color: C.gold, size: 62, onPress: handleConnect, glow: C.gold },
-          { icon: '↩', color: C.muted, size: 42, onPress: () => {} },
-          { icon: '♡', color: C.sage, size: 50, onPress: handleConnect },
-        ].map((b, i) => (
-          <Sq key={i} size={b.size} onPress={b.onPress} color={b.color} glow={b.glow} fontSize={Math.round(b.size * 0.36)}>
-            {b.icon}
-          </Sq>
-        ))}
+        {/* Pass / Dislike */}
+        <Sq size={50} color={C.blush} fontSize={18}
+          onPress={handlePass}>✕</Sq>
+
+        {/* Reveal request */}
+        <Sq size={42} color="#B09CE8" fontSize={15}
+          onPress={() => { setShowRevealModal(true); setRevealSent(false); }}>◎</Sq>
+
+        {/* Super connect (gold star) */}
+        <Sq size={62} color={C.gold} glow={C.gold} fontSize={22}
+          onPress={handleSuperLike}>✦</Sq>
+
+        {/* Undo — go back to previous profile */}
+        <Sq size={42} color="#B0A090" fontSize={16}
+          onPress={goBack}>↶</Sq>
+
+        {/* Like / Connect */}
+        <Sq size={50} color={C.sage} fontSize={18}
+          onPress={handleConnect}>♡</Sq>
       </View>
 
       {/* Reveal Modal */}
@@ -416,15 +561,18 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
           </Text>
           <View style={styles.matchActions}>
             <TouchableOpacity
-              onPress={() => { setMatchProfile(null); handlePass(); }}
+              onPress={() => { setMatchProfile(null); setMatchedId(undefined); }}
               style={[styles.matchBtn, { backgroundColor: C.elevated, borderColor: C.border }]}
             >
               <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.muted }}>Keep browsing</Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => {
+                const p = matchProfile!;
+                const mid = matchedId;
                 setMatchProfile(null);
-                (navigation as any).navigate('Chat', { profile: matchProfile, matchId: dbProfile?.id });
+                setMatchedId(undefined);
+                (navigation as any).navigate('Chat', { profile: { ...p, dbId: p.dbId }, matchId: mid });
               }}
               style={[styles.matchBtn, { backgroundColor: C.goldDim, borderColor: C.borderGold }]}
             >
@@ -500,7 +648,7 @@ const styles = StyleSheet.create({
   promptA: { fontFamily: 'CormorantGaramond-LightItalic', fontSize: 13, color: C.muted, lineHeight: 20 },
   veilRow: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    margin: 9, marginHorizontal: 16, padding: 9, paddingHorizontal: 12,
+    margin: 9, marginHorizontal: 16, marginBottom: 16, padding: 9, paddingHorizontal: 12,
     borderRadius: 15, borderWidth: 1, zIndex: 5,
   },
   veilStatus: { fontFamily: 'DMSans', fontSize: 9, marginBottom: 1, letterSpacing: 1.2, textTransform: 'uppercase' },
@@ -510,8 +658,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(160,140,200,0.15)', borderWidth: 1, borderColor: C.veilBorder,
   },
   revealBtnText: { fontFamily: 'DMSans', fontSize: 9, color: C.veilColor, letterSpacing: 0.9, textTransform: 'uppercase' },
-  chatBtn: { marginHorizontal: 16, marginBottom: 14, padding: 12, borderRadius: 17, borderWidth: 1, alignItems: 'center', justifyContent: 'center', zIndex: 5 },
-  chatBtnText: { fontFamily: 'DMSans-Medium', fontSize: 11, color: C.cream, letterSpacing: 0.8 },
   actions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 10, zIndex: 10 },
   modal: { ...StyleSheet.absoluteFillObject, zIndex: 200, backgroundColor: 'rgba(5,5,7,0.90)', alignItems: 'center', justifyContent: 'center', padding: 28 },
   modalCard: { width: '100%', backgroundColor: C.elevated, borderRadius: 28, borderWidth: 1, borderColor: C.veilBorder, padding: 24, gap: 16 },

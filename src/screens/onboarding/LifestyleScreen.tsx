@@ -1,11 +1,20 @@
-import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import React, { useState, useCallback } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  ActivityIndicator,
+  Alert,
+} from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import * as Haptics from 'expo-haptics';
 import { C } from '../../constants/colors';
 import { LifestyleTier } from '../../types';
 import { useAuthStore } from '../../store/useAuthStore';
 import { OnboardingParamList } from '../../navigation/OnboardingNavigator';
+import { createOrUpdateProfileFromOnboarding, setOpenToTags } from '../../api/profiles';
+import { captureException } from '../../lib/sentry';
 
 type Props = NativeStackScreenProps<OnboardingParamList, 'Lifestyle'>;
 
@@ -18,14 +27,44 @@ const TIERS: { id: LifestyleTier; symbol: string; label: string; sub: string }[]
 
 export const LifestyleScreen: React.FC<Props> = ({ navigation }) => {
   const [lifestyle, setLifestyle] = useState<LifestyleTier | null>(null);
-  const { updateProfile, setOnboarded } = useAuthStore();
+  const [submitting, setSubmitting] = useState(false);
+  const { updateProfile, setOnboarded, userProfile } = useAuthStore();
 
-  const handleEnter = () => {
-    if (!lifestyle) return;
+  const handleEnter = useCallback(async () => {
+    if (!lifestyle || submitting) return;
+    setSubmitting(true);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+
+    // Update local store immediately for snappy UX
     updateProfile({ lifestyle });
-    setOnboarded(true);
-  };
+
+    // Persist to DB. If this fails we keep them on this screen with a retry.
+    try {
+      await createOrUpdateProfileFromOnboarding({
+        codename: userProfile.codename,
+        mode: (userProfile.mode ?? 'discreet') as any,
+        gender: (userProfile.gender as any) ?? null,
+        preferred_genders: userProfile.preferredGenders ?? [],
+        lifestyle_tier: lifestyle,
+        comm_style: userProfile.commStyle ?? undefined,
+        has_voice_intro: !!userProfile.hasVoiceIntro,
+      });
+
+      if (userProfile.openTo?.length) {
+        await setOpenToTags(userProfile.openTo);
+      }
+
+      setOnboarded(true);
+      // RootNavigator listens to isOnboarded + session and will swap stacks.
+    } catch (e: any) {
+      captureException(e, { fn: 'LifestyleScreen.handleEnter' });
+      Alert.alert(
+        'Could not finish setup',
+        e?.message ?? 'Please check your connection and try again.',
+      );
+      setSubmitting(false);
+    }
+  }, [lifestyle, submitting, updateProfile, setOnboarded, userProfile]);
 
   return (
     <View style={styles.root}>
@@ -62,17 +101,22 @@ export const LifestyleScreen: React.FC<Props> = ({ navigation }) => {
 
       <TouchableOpacity
         onPress={handleEnter}
+        disabled={!lifestyle || submitting}
         style={[
           styles.btn,
-          lifestyle
+          lifestyle && !submitting
             ? { backgroundColor: C.gold, borderColor: 'transparent' }
             : { backgroundColor: C.elevated, borderColor: C.border },
         ]}
         activeOpacity={0.8}
       >
-        <Text style={[styles.btnText, { color: lifestyle ? C.obsidian : C.ghost }]}>
-          Enter Velvet ✦
-        </Text>
+        {submitting ? (
+          <ActivityIndicator color={C.obsidian} />
+        ) : (
+          <Text style={[styles.btnText, { color: lifestyle ? C.obsidian : C.ghost }]}>
+            Enter Velvet ✦
+          </Text>
+        )}
       </TouchableOpacity>
     </View>
   );

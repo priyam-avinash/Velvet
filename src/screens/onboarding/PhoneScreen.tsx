@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,24 +7,45 @@ import {
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { C } from '../../constants/colors';
 import { useAuthStore } from '../../store/useAuthStore';
 import { OnboardingParamList } from '../../navigation/OnboardingNavigator';
+import { sendEmailOtp, isValidEmail } from '../../api/auth';
 
 type Props = NativeStackScreenProps<OnboardingParamList, 'Phone'>;
 
+/**
+ * NOTE: route is still named "Phone" for backwards compatibility with the
+ * navigator. The screen now collects EMAIL — phone OTP requires a paid SMS
+ * provider; email OTP via Supabase native auth is free. Rename the route
+ * key to "Email" in a follow-up cleanup pass.
+ */
 export const PhoneScreen: React.FC<Props> = ({ navigation }) => {
-  const [phone, setPhone] = useState('');
-  const setStorePhone = useAuthStore((s) => s.setPhone);
-  const valid = phone.length === 10;
+  const [email, setEmail] = useState('');
+  const [loading, setLoading] = useState(false);
+  const setStoreEmail = useAuthStore((s) => s.setEmail);
+  const valid = isValidEmail(email);
 
-  const handleNext = () => {
-    if (!valid) return;
-    setStorePhone(phone);
-    navigation.navigate('Otp');
-  };
+  const handleNext = useCallback(async () => {
+    if (!valid || loading) return;
+    setLoading(true);
+    try {
+      const { email: clean } = await sendEmailOtp(email);
+      setStoreEmail(clean);
+      navigation.navigate('Otp');
+    } catch (e: any) {
+      Alert.alert(
+        'Could not send code',
+        e?.message ?? 'Please check your connection and try again.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [email, valid, loading, setStoreEmail, navigation]);
 
   return (
     <KeyboardAvoidingView
@@ -32,39 +53,56 @@ export const PhoneScreen: React.FC<Props> = ({ navigation }) => {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <Text style={styles.step}>Step 1 of 9</Text>
-      <Text style={styles.heading}>Your number,{'\n'}nothing else.</Text>
+      <Text style={styles.heading}>An email,{'\n'}nothing more.</Text>
       <Text style={styles.sub}>
-        No email. No social login. No trail. Just a number — and your word.
+        We send a one-time code. No passwords. No social logins. No trail.
       </Text>
 
       <View style={styles.inputRow}>
-        <Text style={styles.prefix}>+91</Text>
+        <Text style={styles.prefix}>◎</Text>
         <View style={styles.divider} />
         <TextInput
-          value={phone}
-          onChangeText={(v) => setPhone(v.replace(/\D/g, '').slice(0, 10))}
-          placeholder="Phone number"
+          value={email}
+          onChangeText={(v) => setEmail(v.replace(/\s/g, ''))}
+          placeholder="you@email.com"
           placeholderTextColor="rgba(242,232,216,0.22)"
-          keyboardType="phone-pad"
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
+          textContentType="emailAddress"
           style={styles.input}
+          editable={!loading}
         />
       </View>
 
-      <Text style={styles.note}>◎ Your number is never stored in plain text or linked to your identity.</Text>
+      <Text style={styles.note}>
+        ◎ Your email is hashed for matching and never shown to other members.
+      </Text>
 
       <TouchableOpacity
         onPress={handleNext}
+        disabled={!valid || loading}
         style={[
           styles.btn,
-          valid
+          valid && !loading
             ? { backgroundColor: C.gold, borderColor: 'transparent' }
             : { backgroundColor: C.elevated, borderColor: C.border },
         ]}
         activeOpacity={0.8}
       >
-        <Text style={[styles.btnText, { color: valid ? C.obsidian : C.ghost }]}>
-          Send Code
-        </Text>
+        {loading ? (
+          <ActivityIndicator color={C.obsidian} />
+        ) : (
+          <Text
+            style={[
+              styles.btnText,
+              { color: valid ? C.obsidian : C.ghost },
+            ]}
+          >
+            Send Code
+          </Text>
+        )}
       </TouchableOpacity>
     </KeyboardAvoidingView>
   );

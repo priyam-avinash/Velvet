@@ -7,6 +7,7 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "newArchEnabled": true,
+    "scheme": "velvet",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
@@ -14,7 +15,16 @@
     },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.velvet.app"
+      "bundleIdentifier": "com.velvet.connect",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Velvet uses the camera to capture profile photos and verification selfies.",
+        "NSPhotoLibraryUsageDescription": "Velvet uses your photo library to set profile pictures and share moments with connections.",
+        "NSPhotoLibraryAddUsageDescription": "Velvet saves images you choose to your library.",
+        "NSMicrophoneUsageDescription": "Velvet uses the microphone to record your voice intro and voice messages.",
+        "NSFaceIDUsageDescription": "Velvet uses Face ID to keep your private chats secure.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -23,7 +33,17 @@
       },
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
-      "package": "com.velvet.app"
+      "package": "com.velvet.connect",
+      "versionCode": 1,
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.POST_NOTIFICATIONS"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -31,26 +51,25 @@
     "plugins": [
       "expo-font",
       "expo-av",
-      "expo-image-picker",
-      "expo-local-authentication",
       [
         "expo-image-picker",
         {
-          "photosPermission": "Velvet uses this to share moments with your connections.",
-          "cameraPermission": "Velvet uses this to capture moments."
+          "photosPermission": "Velvet uses your photo library so you can set a profile picture and share moments.",
+          "cameraPermission": "Velvet uses the camera to capture profile photos and verification selfies."
         }
       ],
       [
         "expo-local-authentication",
         {
-          "faceIDPermission": "Velvet uses Face ID for secure access."
+          "faceIDPermission": "Velvet uses Face ID to keep your private chats secure."
         }
       ]
     ],
     "extra": {
       "eas": {
-        "projectId": "velvet-app"
+        "projectId": "00000000-0000-0000-0000-000000000000"
       }
-    }
+    },
+    "owner": "velvet"
   }
 }

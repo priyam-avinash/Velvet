@@ -31,7 +31,17 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
+.env.*
+!.env.example
 .env*.local
+
+# Sentry / EAS
+.sentryclirc
+
+# Supabase local
+supabase/.branches
+supabase/.temp
 
 # typescript
 *.tsbuildinfo

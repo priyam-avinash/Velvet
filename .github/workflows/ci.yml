@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  typecheck-lint:
+    name: Typecheck & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Lint (non-blocking until baseline established)
+        run: npx eslint "src/**/*.{ts,tsx}" --max-warnings 0 || true
+
+      - name: Verify no .env in tree
+        run: |
+          if [ -f .env ]; then
+            echo "ERROR: .env file present in repo. Should be gitignored."
+            exit 1
+          fi
+          if git ls-files | grep -E "^\.env$"; then
+            echo "ERROR: .env tracked by git."
+            exit 1
+          fi
+
+      - name: Verify no service key in client bundle env
+        run: |
+          if grep -rE "^EXPO_PUBLIC_.*SERVICE" src/ 2>/dev/null; then
+            echo "ERROR: Service key referenced in client code."
+            exit 1
+          fi
+          echo "OK: no EXPO_PUBLIC_*_SERVICE_* leakage"
+
+  rls-audit:
+    name: RLS Audit
+    runs-on: ubuntu-latest
+    # Only run when the secret is configured. Lets early contributors fork
+    # without seeing a red X they can't fix.
+    if: ${{ secrets.SUPABASE_DB_URL != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Install ts-node + pg
+        run: npm install --no-save ts-node pg @types/pg
+      - name: Audit RLS
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: npx ts-node --transpile-only scripts/audit-rls.ts

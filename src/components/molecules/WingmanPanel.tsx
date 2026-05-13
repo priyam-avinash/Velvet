@@ -27,6 +27,10 @@ interface WingmanPanelProps {
   onClose: () => void;
   onUse: (text: string) => void;
   onEditFirst: (text: string) => void;
+  // Optional real API callbacks — falls back to mock if not provided
+  onSuggest?: () => Promise<string>;
+  onRephrase?: (draft: string) => Promise<string>;
+  loading?: boolean;
 }
 
 type WingmanMode = 'suggest' | 'rephrase' | 'tone';
@@ -36,29 +40,46 @@ export const WingmanPanel: React.FC<WingmanPanelProps> = ({
   onClose,
   onUse,
   onEditFirst,
+  onSuggest,
+  onRephrase,
+  loading: externalLoading = false,
 }) => {
   const [mode, setMode] = useState<WingmanMode>('suggest');
-  const [loading, setLoading] = useState(false);
+  const [internalLoading, setInternalLoading] = useState(false);
+  const loading = externalLoading || internalLoading;
   const [result, setResult] = useState<string | null>(null);
 
-  const activate = (m: WingmanMode) => {
+  const activate = async (m: WingmanMode) => {
     setMode(m);
-    setLoading(true);
+    setInternalLoading(true);
     setResult(null);
-    setTimeout(() => {
-      if (m === 'rephrase') {
-        const lower = input.toLowerCase();
-        const key = Object.keys(REPHRASE).find((k) => lower.includes(k));
-        setResult(
-          key
-            ? REPHRASE[key]
-            : `${input.charAt(0).toUpperCase() + input.slice(1).replace(/[.?!]?$/, '.')} Perhaps.`
-        );
+    try {
+      if (m === 'suggest' && onSuggest) {
+        setResult(await onSuggest());
+      } else if (m === 'rephrase' && onRephrase && input.trim()) {
+        setResult(await onRephrase(input));
+      } else if (m === 'tone' && onRephrase && input.trim()) {
+        setResult(await onRephrase(input));
       } else {
-        setResult(SUGGESTIONS[Math.floor(Math.random() * SUGGESTIONS.length)]);
+        // Mock fallback
+        await new Promise((r) => setTimeout(r, 1200));
+        if (m === 'rephrase' || m === 'tone') {
+          const lower = input.toLowerCase();
+          const key = Object.keys(REPHRASE).find((k) => lower.includes(k));
+          setResult(
+            key
+              ? REPHRASE[key]
+              : `${input.charAt(0).toUpperCase() + input.slice(1).replace(/[.?!]?$/, '.')} Perhaps.`
+          );
+        } else {
+          setResult(SUGGESTIONS[Math.floor(Math.random() * SUGGESTIONS.length)]);
+        }
       }
-      setLoading(false);
-    }, 1200);
+    } catch {
+      setResult(SUGGESTIONS[Math.floor(Math.random() * SUGGESTIONS.length)]);
+    } finally {
+      setInternalLoading(false);
+    }
   };
 
   const modes = [

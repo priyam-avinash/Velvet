@@ -1,11 +1,10 @@
 // Velvet – wingman Edge Function
-// AI communication advisor powered by Claude claude-sonnet-4-6.
+// AI communication advisor powered by Perplexity sonar.
 // Three modes: suggest | rephrase | soften
 // Returns only the suggestion string — no explanation, no preamble.
 
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import Anthropic from 'https://esm.sh/@anthropic-ai/sdk@0.27.0';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -18,6 +17,12 @@ interface ChatMessage {
   from: 'me' | 'them';
   text: string;
 }
+
+const MOCK_SUGGESTIONS: Record<WingmanMode, string> = {
+  suggest: "There's something about the way you see the world that I find genuinely compelling.",
+  rephrase: "I find myself wanting to know you beyond what words can quite capture.",
+  soften: "I appreciate your honesty — and I'd love to continue this conversation.",
+};
 
 const SYSTEM_PROMPT = `You are Wingman — a discreet, eloquent communication advisor inside a private dating app called Velvet. Your role is to help users express themselves with clarity, warmth, and sophistication.
 
@@ -36,10 +41,8 @@ function buildPrompt(mode: WingmanMode, history: ChatMessage[], draft?: string):
   switch (mode) {
     case 'suggest':
       return `Conversation so far:\n${historyText}\n\nGenerate a natural, thoughtful reply I could send next. Output only the reply text.`;
-
     case 'rephrase':
       return `Conversation so far:\n${historyText}\n\nMy draft: "${draft}"\n\nRephrase my draft to be more articulate and engaging while keeping my meaning intact. Output only the rephrased text.`;
-
     case 'soften':
       return `Conversation so far:\n${historyText}\n\nMy draft: "${draft}"\n\nSoften the tone of my draft — keep the core message but reduce any harshness or bluntness. Output only the softened text.`;
   }
@@ -51,7 +54,7 @@ serve(async (req) => {
   }
 
   try {
-    // ── Auth: verify JWT belongs to a match participant ──────
+    // ── Auth: verify JWT ─────────────────────────────────────
     const authHeader = req.headers.get('Authorization');
     if (!authHeader) {
       return new Response(JSON.stringify({ error: 'unauthorized' }), {
@@ -102,7 +105,15 @@ serve(async (req) => {
       });
     }
 
-    // Verify the user is actually a participant of this match
+    // ── Dev mode: return mock suggestion ────────────────────
+    if (Deno.env.get('ENVIRONMENT') === 'development') {
+      return new Response(
+        JSON.stringify({ suggestion: MOCK_SUGGESTIONS[mode] }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
+
+    // ── Verify match participant ─────────────────────────────
     const { data: match, error: matchErr } = await supabase
       .from('matches')
       .select('id, profile_a_id, profile_b_id')
@@ -116,21 +127,46 @@ serve(async (req) => {
       });
     }
 
-    // ── Call Claude ──────────────────────────────────────────
-    const anthropic = new Anthropic({ apiKey: Deno.env.get('ANTHROPIC_API_KEY')! });
+    const isParticipant = match.profile_a_id === user.id || match.profile_b_id === user.id;
+    if (!isParticipant) {
+      return new Response(JSON.stringify({ error: 'forbidden' }), {
+        status: 403,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
-    // Use last 20 messages for context to keep token cost low
+    // ── Call Perplexity API (OpenAI-compatible) ──────────────
+    const apiKey = Deno.env.get('PERPLEXITY_API_KEY');
+    if (!apiKey) throw new Error('PERPLEXITY_API_KEY not set');
+
     const recentHistory = messages.slice(-20);
     const userPrompt = buildPrompt(mode, recentHistory, draft);
 
-    const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-6',
-      max_tokens: 256,
-      system: SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: userPrompt }],
+    const pplxRes = await fetch('https://api.perplexity.ai/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'sonar',
+        max_tokens: 256,
+        temperature: 0.7,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
     });
 
-    const suggestion = (response.content[0] as { type: 'text'; text: string }).text.trim();
+    if (!pplxRes.ok) {
+      const errText = await pplxRes.text();
+      console.error('Perplexity error:', errText);
+      throw new Error(`Perplexity API error: ${pplxRes.status}`);
+    }
+
+    const pplxData = await pplxRes.json();
+    const suggestion = pplxData.choices?.[0]?.message?.content?.trim() ?? MOCK_SUGGESTIONS[mode];
 
     return new Response(
       JSON.stringify({ suggestion }),

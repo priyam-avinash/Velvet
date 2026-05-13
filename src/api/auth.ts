@@ -1,57 +1,127 @@
 import { supabase } from '../lib/supabase';
+import { captureException } from '../lib/sentry';
 
-const EDGE_BASE = process.env.EXPO_PUBLIC_SUPABASE_URL + '/functions/v1';
+/**
+ * EMAIL-OTP via Supabase native auth.
+ *
+ * Why email and not phone:
+ *   - Phone OTP requires a paid SMS provider (Twilio Verify, MessageBird,
+ *     MSG91 with DLT registration in India). For pre-launch we keep cost zero.
+ *   - Supabase's built-in email OTP delivers via their managed SMTP at no
+ *     cost — fine for v1. When a verified domain is available, swap to a
+ *     custom SMTP (Resend) in the Supabase dashboard. No code changes
+ *     needed here.
+ *
+ * Flow:
+ *   1. User enters email → sendOtp(email)
+ *   2. Supabase emails a 6-digit code (token type 'email')
+ *   3. User enters code → verifyOtp(email, otp) — Supabase mints a real
+ *      session and persists via AsyncStorage. onAuthStateChange in App.tsx
+ *      mirrors it into useAuthStore.
+ */
+
+const EMAIL_RE =
+  /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
+export function isValidEmail(email: string): boolean {
+  return EMAIL_RE.test(email.trim());
+}
 
 export interface SendOtpResult {
-  sessionToken: string;
-  phoneHash: string;
+  email: string;
+}
+
+/**
+ * Send a 6-digit email OTP. shouldCreateUser:true means new emails are
+ * accepted as fresh signups; the resulting auth user has no profiles row
+ * until onboarding completes (profile insert in Phase 1.7).
+ */
+export async function sendEmailOtp(email: string): Promise<SendOtpResult> {
+  const cleaned = email.trim().toLowerCase();
+  if (!isValidEmail(cleaned)) {
+    throw new Error('Please enter a valid email address.');
+  }
+
+  const { error } = await supabase.auth.signInWithOtp({
+    email: cleaned,
+    options: {
+      shouldCreateUser: true,
+      // No emailRedirectTo — we want OTP token, not magic link.
+    },
+  });
+
+  if (error) {
+    captureException(error, { fn: 'sendEmailOtp' });
+    // Soft-classify common errors for nicer UX
+    if (error.message.toLowerCase().includes('rate'))
+      throw new Error('Too many attempts. Try again in a minute.');
+    throw new Error(error.message);
+  }
+
+  return { email: cleaned };
 }
 
 export interface VerifyOtpResult {
-  accessToken: string;
-  refreshToken: string;
   userId: string;
   isNewUser: boolean;
 }
 
-export async function sendOtp(phone: string): Promise<SendOtpResult> {
-  const res = await fetch(`${EDGE_BASE}/send-otp`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone }),
+export async function verifyEmailOtp(
+  email: string,
+  token: string,
+): Promise<VerifyOtpResult> {
+  const cleaned = email.trim().toLowerCase();
+  const code = token.trim();
+
+  if (!/^\d{6}$/.test(code)) {
+    throw new Error('Code must be 6 digits.');
+  }
+
+  const { data, error } = await supabase.auth.verifyOtp({
+    email: cleaned,
+    token: code,
+    type: 'email',
   });
 
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? 'Failed to send OTP');
-  return data as SendOtpResult;
+  if (error) {
+    captureException(error, { fn: 'verifyEmailOtp' });
+    if (error.message.toLowerCase().includes('expired'))
+      throw new Error('Code expired. Tap resend.');
+    if (error.message.toLowerCase().includes('invalid'))
+      throw new Error('Incorrect code. Try again.');
+    throw new Error(error.message);
+  }
+
+  if (!data.user) throw new Error('Verification did not return a user.');
+
+  // Detect new vs returning user — `created_at == last_sign_in_at` is a
+  // reasonable heuristic immediately post-signup. We re-check via a
+  // profiles-row lookup in the caller for the authoritative answer.
+  const isNew =
+    !!data.user.created_at &&
+    !!data.user.last_sign_in_at &&
+    Math.abs(
+      new Date(data.user.created_at).getTime() -
+        new Date(data.user.last_sign_in_at).getTime(),
+    ) < 5_000;
+
+  return { userId: data.user.id, isNewUser: isNew };
 }
 
-export async function verifyOtp(
-  phone: string,
-  sessionToken: string,
-  otp: string,
-): Promise<VerifyOtpResult> {
-  const res = await fetch(`${EDGE_BASE}/verify-otp`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone, sessionToken, otp }),
-  });
-
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error ?? 'Invalid OTP');
-
-  // Hydrate the Supabase client with the returned session
-  await supabase.auth.setSession({
-    access_token: data.accessToken,
-    refresh_token: data.refreshToken,
-  });
-
-  return data as VerifyOtpResult;
+/**
+ * Resend the OTP. Same as sendEmailOtp — Supabase invalidates the previous
+ * token automatically.
+ */
+export async function resendEmailOtp(email: string): Promise<void> {
+  await sendEmailOtp(email);
 }
 
 export async function signOut(): Promise<void> {
   const { error } = await supabase.auth.signOut();
-  if (error) throw new Error(error.message);
+  if (error) {
+    captureException(error, { fn: 'signOut' });
+    throw new Error(error.message);
+  }
 }
 
 export async function getSession() {
@@ -62,6 +132,30 @@ export async function getSession() {
 
 export async function getCurrentUser() {
   const { data, error } = await supabase.auth.getUser();
-  if (error) throw new Error(error.message);
+  if (error) {
+    if (error.message?.toLowerCase().includes('session missing')) return null;
+    throw new Error(error.message);
+  }
   return data.user;
+}
+
+// ──────────────────────────────────────────────────────────────────
+// Legacy phone-OTP shims — kept so older imports compile during the
+// migration. They throw at runtime if anything still calls them.
+// Remove these once a grep confirms no callers remain.
+// ──────────────────────────────────────────────────────────────────
+export async function sendOtp(_phone: string): Promise<never> {
+  throw new Error(
+    'Phone OTP is deprecated — use sendEmailOtp(email) instead.',
+  );
+}
+
+export async function verifyOtp(
+  _phone: string,
+  _sessionToken: string,
+  _otp: string,
+): Promise<never> {
+  throw new Error(
+    'Phone verifyOtp is deprecated — use verifyEmailOtp(email, code).',
+  );
 }
