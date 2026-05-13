@@ -7,6 +7,7 @@ import {
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
+  Alert,
 } from 'react-native';
 import { FlashList, FlashListRef } from '@shopify/flash-list';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -135,7 +136,10 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
     setShowWingman(false);
 
     if (isUUID && myUserId) {
-      sendTextAPI(txt).catch(console.error);
+      sendTextAPI(txt).catch((err) => {
+        console.error('sendText failed:', err);
+        Alert.alert('Message failed', 'Could not send. Please try again.');
+      });
     } else {
       // Mock / offline: add locally
       const msg: Message = {
@@ -204,7 +208,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
   return (
     <KeyboardAvoidingView
       style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       {screenshotWarn && (
         <View style={styles.screenshotWarn}>
