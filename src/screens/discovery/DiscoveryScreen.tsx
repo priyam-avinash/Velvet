@@ -7,6 +7,7 @@ import {
   Dimensions,
   PanResponder,
   ActivityIndicator,
+  Alert,
 } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -25,7 +26,7 @@ import { getCodename } from '../../utils/codename';
 import { useMatchStore } from '../../store/useMatchStore';
 import { MainTabParamList } from '../../navigation/MainTabNavigator';
 import { getDiscoveryFeed, type DiscoveryProfile } from '../../api/profiles';
-import { swipe } from '../../api/matches';
+import { swipe, requestReveal } from '../../api/matches';
 import { getCurrentUser } from '../../api/auth';
 
 const { width: SCREEN_W } = Dimensions.get('window');
@@ -127,7 +128,6 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
   const [myUserId, setMyUserId] = useState('');
 
   const addMatch = useMatchStore((s) => s.addMatch);
-  const sendRevealRequest = useMatchStore((s) => s.sendRevealRequest);
 
   // ── Load feed ───────────────────────────────────────────────
   useEffect(() => {
@@ -238,12 +238,19 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
     }
   }, [profile, dbProfile, addMatch, advanceProfile]);
 
-  const handleRevealRequest = useCallback(() => {
-    if (!profile) return;
+  const handleRevealRequest = useCallback(async () => {
+    if (!profile || !matchedId) {
+      Alert.alert('Reveal unavailable', 'No active match found. Try again after connecting.');
+      return;
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    sendRevealRequest(profile.id, "I'd like to know who you are.");
-    setRevealSent(true);
-  }, [profile, sendRevealRequest]);
+    try {
+      await requestReveal(matchedId, "I'd like to know who you are.");
+      setRevealSent(true);
+    } catch (err) {
+      Alert.alert('Reveal failed', 'Could not send reveal request. Please try again.');
+    }
+  }, [profile, matchedId]);
 
   // Use refs so PanResponder always calls the latest handler
   const handlePassRef = useRef(handlePass);

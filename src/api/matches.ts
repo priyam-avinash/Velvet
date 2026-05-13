@@ -69,17 +69,28 @@ export async function requestReveal(matchId: string, message?: string): Promise<
   if (error) throw new Error(error.message);
 
   // Also update the match's reveal state for the requester
-  const { data: match } = await supabase
+  const { data: match, error: matchFetchErr } = await supabase
     .from('matches')
     .select('profile_a_id')
     .eq('id', matchId)
     .single();
 
-  const isA = match?.profile_a_id === user.id;
-  await supabase
+  if (matchFetchErr || !match) {
+    console.error('requestReveal: failed to fetch match for state update:', matchFetchErr?.message);
+    // Non-fatal — the reveal_request row was already inserted successfully
+    return data;
+  }
+
+  const isA = match.profile_a_id === user.id;
+  const { error: updateErr } = await supabase
     .from('matches')
     .update(isA ? { reveal_state_a: 'requested' } : { reveal_state_b: 'requested' })
     .eq('id', matchId);
+
+  if (updateErr) {
+    console.error('requestReveal: failed to update reveal state:', updateErr.message);
+    // Non-fatal — reveal_request row exists, UI will still show pending
+  }
 
   return data;
 }
@@ -102,17 +113,26 @@ export async function respondToReveal(
   if (!accept) return;
 
   // Mark this user's reveal state as accepted on the match
-  const { data: match } = await supabase
+  const { data: match, error: matchFetchErr } = await supabase
     .from('matches')
     .select('profile_a_id')
     .eq('id', matchId)
     .single();
 
-  const isA = match?.profile_a_id === user.id;
-  await supabase
+  if (matchFetchErr || !match) {
+    console.error('respondToReveal: failed to fetch match for state update:', matchFetchErr?.message);
+    return; // Non-fatal
+  }
+
+  const isA = match.profile_a_id === user.id;
+  const { error: updateErr } = await supabase
     .from('matches')
     .update(isA ? { reveal_state_a: 'accepted' } : { reveal_state_b: 'accepted' })
     .eq('id', matchId);
+
+  if (updateErr) {
+    console.error('respondToReveal: failed to update reveal state:', updateErr.message);
+  }
   // The check_mutual_reveal trigger sets revealed_at when both sides are 'accepted'
 }
 
