@@ -62,7 +62,7 @@ serve(async (req) => {
     }
 
     // ── 2. Admin Supabase client (service role) ───────────────
-    const supabase = createClient(
+    const adminClient = createClient(
       Deno.env.get('SUPABASE_URL')!,
       Deno.env.get('SUPABASE_SERVICE_KEY')!,
       { auth: { autoRefreshToken: false, persistSession: false } },
@@ -70,22 +70,22 @@ serve(async (req) => {
 
     const phoneHash = await hashPhone(normalised);
 
-    // ── 3. Find or create the auth user keyed by phone_hash ──
-    // We use email-style identity: <phoneHash>@velvet.internal
-    // This avoids storing any real PII in auth.users.
-    const fakeEmail = `${phoneHash}@velvet.internal`;
-    const tempPassword = crypto.randomUUID(); // only used on first sign-up
+    // ── 3. Find existing user by phone_hash (O(1) vs O(N) listUsers scan) ──
+    const { data: existingProfile } = await adminClient
+      .from('profiles')
+      .select('id')
+      .eq('phone_hash', phoneHash)
+      .maybeSingle();
 
     let userId: string;
     let isNewUser = false;
 
-    const { data: existingUser } = await supabase.auth.admin.listUsers();
-    const found = existingUser?.users?.find((u) => u.email === fakeEmail);
-
-    if (found) {
-      userId = found.id;
+    if (existingProfile) {
+      userId = existingProfile.id;
     } else {
-      const { data: created, error: createErr } = await supabase.auth.admin.createUser({
+      const fakeEmail = `${phoneHash}@velvet.internal`;
+      const tempPassword = crypto.randomUUID();
+      const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
         email: fakeEmail,
         password: tempPassword,
         email_confirm: true,
@@ -106,7 +106,7 @@ serve(async (req) => {
 
     // ── 4. Upsert profile row ────────────────────────────────
     if (isNewUser) {
-      await supabase.from('profiles').upsert(
+      await adminClient.from('profiles').upsert(
         {
           id: userId,
           phone_hash: phoneHash,
@@ -118,8 +118,9 @@ serve(async (req) => {
     }
 
     // ── 5. Generate a short-lived session for the app ────────
+    const fakeEmail = `${phoneHash}@velvet.internal`;
     const { data: session, error: sessionErr } =
-      await supabase.auth.admin.generateLink({
+      await adminClient.auth.admin.generateLink({
         type: 'magiclink',
         email: fakeEmail,
       });
@@ -133,7 +134,7 @@ serve(async (req) => {
     }
 
     // Sign in with the generated token to get access + refresh tokens
-    const { data: signIn, error: signInErr } = await supabase.auth.verifyOtp({
+    const { data: signIn, error: signInErr } = await adminClient.auth.verifyOtp({
       email: fakeEmail,
       token: session.properties?.hashed_token ?? '',
       type: 'magiclink',
@@ -143,7 +144,7 @@ serve(async (req) => {
     if (signInErr || !signIn?.session) {
       // Exchange via admin sign-in (less elegant but reliable in edge environments)
       const { data: adminSignIn, error: adminErr } =
-        await supabase.auth.admin.createSession(userId);
+        await adminClient.auth.admin.createSession(userId);
 
       if (adminErr || !adminSignIn?.session) {
         return new Response(JSON.stringify({ error: 'authentication failed' }), {

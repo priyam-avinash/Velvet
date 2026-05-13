@@ -41,19 +41,20 @@ serve(async (req) => {
 
     const isDev = Deno.env.get('ENVIRONMENT') === 'development';
 
+    const body = await req.json().catch(() => ({})) as { key?: string; expiresIn?: number };
+    const { key, expiresIn = 300 } = body;
+    if (!key || typeof key !== 'string') {
+      return new Response(JSON.stringify({ error: 'key required' }), {
+        status: 400,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     if (isDev) {
       return new Response(
         JSON.stringify({ url: 'https://dev-media.local/mock' }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
       );
-    }
-
-    const { key, expiresIn = 300 } = await req.json() as { key: string; expiresIn?: number };
-    if (!key) {
-      return new Response(JSON.stringify({ error: 'key required' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
     }
 
     const r2 = new AwsClient({

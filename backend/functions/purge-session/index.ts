@@ -81,8 +81,9 @@ serve(async (req) => {
     }
 
     const { matchId } = await req.json() as { matchId: string };
-    if (!matchId) {
-      return new Response(JSON.stringify({ error: 'matchId required' }), {
+    const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!matchId || !UUID_REGEX.test(matchId)) {
+      return new Response(JSON.stringify({ error: 'matchId must be a valid UUID' }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
