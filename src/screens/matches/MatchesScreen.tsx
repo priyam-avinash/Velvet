@@ -9,6 +9,8 @@ import {
   RefreshControl,
 } from 'react-native';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import { CompositeScreenProps } from '@react-navigation/native';
+import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import * as Haptics from 'expo-haptics';
 import { FlashList } from '@shopify/flash-list';
 import { C } from '../../constants/colors';
@@ -16,6 +18,8 @@ import { Profile } from '../../types';
 import { Tag, VeiledAvatar, RealAvatar } from '../../components/atoms';
 import { getCodename } from '../../utils/codename';
 import { MainTabParamList } from '../../navigation/MainTabNavigator';
+import { RootStackParamList } from '../../navigation/RootNavigator';
+import { captureException } from '../../lib/sentry';
 import { getMatches, getRevealRequests, respondToReveal, type MatchWithProfile } from '../../api/matches';
 import { getProfile } from '../../api/profiles';
 import type { RevealRequest } from '../../types/database';
@@ -28,7 +32,12 @@ interface MatchRow {
   profile: Profile;
 }
 
-export const MatchesScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Matches'>> = ({
+type Props = CompositeScreenProps<
+  BottomTabScreenProps<MainTabParamList, 'Matches'>,
+  NativeStackScreenProps<RootStackParamList>
+>;
+
+export const MatchesScreen: React.FC<Props> = ({
   navigation,
 }) => {
   const [filter, setFilter] = useState('All');
@@ -82,7 +91,7 @@ export const MatchesScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Mat
       );
       setRevealRequests(allRequests.flat().filter((r) => r.status === 'pending'));
     } catch (err) {
-      console.error('Failed to load matches:', err);
+      captureException(err instanceof Error ? err : new Error(String(err)), { ctx: 'load matches' });
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -111,7 +120,7 @@ export const MatchesScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Mat
       // Refresh to reflect new reveal state
       loadData();
     } catch (err) {
-      console.error('Reveal response failed:', err);
+      captureException(err instanceof Error ? err : new Error(String(err)), { ctx: 'reveal response' });
     }
   };
 
@@ -149,7 +158,7 @@ export const MatchesScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Mat
               key={row.match.id}
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                (navigation as any).navigate('Chat', { profile: m, matchId: row.match.id });
+                navigation.navigate('Chat', { profile: m, matchId: row.match.id });
               }}
               style={[
                 styles.matchRow,

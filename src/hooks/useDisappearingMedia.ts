@@ -23,9 +23,8 @@ export const useDisappearingMedia = ({ durationSec, alreadyViewedAt }: Options) 
   const [countdown, setCountdown] = useState<number | null>(initialRemaining);
 
   useEffect(() => {
-    if (!opened || countdown === null) return;
-    if (countdown <= 0) {
-      setExpired(true);
+    if (!opened || countdown === null || countdown <= 0) {
+      if (opened && countdown !== null && countdown <= 0) setExpired(true);
       return;
     }
     const iv = setInterval(() => {

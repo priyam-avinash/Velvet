@@ -19,12 +19,16 @@ import Animated, {
 } from 'react-native-reanimated';
 import * as Haptics from 'expo-haptics';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import { CompositeScreenProps } from '@react-navigation/native';
+import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { C } from '../../constants/colors';
 import { Profile } from '../../types';
 import { Tag, VeiledAvatar, RealAvatar, Sq } from '../../components/atoms';
 import { getCodename } from '../../utils/codename';
 import { useMatchStore } from '../../store/useMatchStore';
 import { MainTabParamList } from '../../navigation/MainTabNavigator';
+import { RootStackParamList } from '../../navigation/RootNavigator';
+import { captureException } from '../../lib/sentry';
 import { getDiscoveryFeed, type DiscoveryProfile } from '../../api/profiles';
 import { swipe, requestReveal } from '../../api/matches';
 import { getCurrentUser } from '../../api/auth';
@@ -111,7 +115,12 @@ const MOCK_PROFILES: Profile[] = [
   },
 ];
 
-export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Discover'>> = ({
+type Props = CompositeScreenProps<
+  BottomTabScreenProps<MainTabParamList, 'Discover'>,
+  NativeStackScreenProps<RootStackParamList>
+>;
+
+export const DiscoveryScreen: React.FC<Props> = ({
   navigation,
 }) => {
   const [allProfiles, setAllProfiles] = useState<Profile[]>([]);
@@ -141,7 +150,7 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
         setAllProfiles(feed.map((p, i) => toUIProfile(p, i)));
       })
       .catch((err) => {
-        console.warn('Discovery feed unavailable, using mock data:', err.message);
+        captureException(err, { ctx: 'discovery feed' });
         setAllProfiles(MOCK_PROFILES);
       })
       .finally(() => setLoading(false));
@@ -193,7 +202,7 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
     if (!profile) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     if (dbProfile) {
-      swipe(dbProfile.id, 'pass').catch(console.error);
+      swipe(dbProfile.id, 'pass').catch((err) => captureException(err, { ctx: 'swipe' }));
     }
     advanceProfile();
   }, [profile, dbProfile, advanceProfile]);
@@ -216,7 +225,7 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
             setMatchedId(result.matchId);
           }
         })
-        .catch(console.error);
+        .catch((err) => captureException(err, { ctx: 'swipe' }));
     }
   }, [profile, dbProfile, addMatch, advanceProfile]);
 
@@ -234,7 +243,7 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
         .then((result) => {
           if (result.matched && result.matchId) setMatchedId(result.matchId);
         })
-        .catch(console.error);
+        .catch((err) => captureException(err, { ctx: 'swipe' }));
     }
   }, [profile, dbProfile, addMatch, advanceProfile]);
 
@@ -355,7 +364,7 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
             <Text style={{ fontSize: 12, opacity: ghost ? 1 : 0.5 }}>👻</Text>
             <Text style={[styles.ghostLabel, ghost && { color: '#B09CE8' }]}>Ghost</Text>
           </TouchableOpacity>
-          <Sq size={38} radius={13} fontSize={15} onPress={() => (navigation as any).navigate('Profile')}>⊞</Sq>
+          <Sq size={38} radius={13} fontSize={15} onPress={() => navigation.navigate('Profile')}>⊞</Sq>
         </View>
       </View>
 
@@ -579,7 +588,7 @@ export const DiscoveryScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'D
                 const mid = matchedId;
                 setMatchProfile(null);
                 setMatchedId(undefined);
-                (navigation as any).navigate('Chat', { profile: { ...p, dbId: p.dbId }, matchId: mid });
+                navigation.navigate('Chat', { profile: { ...p, dbId: p.dbId }, matchId: mid });
               }}
               style={[styles.matchBtn, { backgroundColor: C.goldDim, borderColor: C.borderGold }]}
             >

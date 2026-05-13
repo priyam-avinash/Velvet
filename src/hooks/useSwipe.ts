@@ -22,26 +22,28 @@ export const useSwipe = ({
   const startX = useRef(0);
   const dragging = useSharedValue(false);
 
-  const panResponder = PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onPanResponderGrant: (e) => {
-      startX.current = e.nativeEvent.pageX;
-      dragging.value = true;
-    },
-    onPanResponderMove: (e) => {
-      translateX.value = e.nativeEvent.pageX - startX.current;
-    },
-    onPanResponderRelease: () => {
-      dragging.value = false;
-      const val = translateX.value;
-      if (val > threshold && onSwipeRight) {
-        runOnJS(onSwipeRight)();
-      } else if (val < -threshold && onSwipeLeft) {
-        runOnJS(onSwipeLeft)();
-      }
-      translateX.value = withSpring(0, { damping: 20, stiffness: 200 });
-    },
-  });
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onPanResponderGrant: (e) => {
+        startX.current = e.nativeEvent.pageX;
+        dragging.value = true;
+      },
+      onPanResponderMove: (e) => {
+        translateX.value = e.nativeEvent.pageX - startX.current;
+      },
+      onPanResponderRelease: () => {
+        dragging.value = false;
+        const val = translateX.value;
+        if (val > threshold && onSwipeRight) {
+          runOnJS(onSwipeRight)();
+        } else if (val < -threshold && onSwipeLeft) {
+          runOnJS(onSwipeLeft)();
+        }
+        translateX.value = withSpring(0, { damping: 20, stiffness: 200 });
+      },
+    })
+  ).current;
 
   return { translateX, dragging, panResponder };
 };
