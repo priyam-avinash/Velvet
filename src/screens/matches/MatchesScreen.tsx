@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import * as Haptics from 'expo-haptics';
+import { FlashList } from '@shopify/flash-list';
 import { C } from '../../constants/colors';
 import { Profile } from '../../types';
 import { Tag, VeiledAvatar, RealAvatar } from '../../components/atoms';
@@ -18,6 +19,7 @@ import { MainTabParamList } from '../../navigation/MainTabNavigator';
 import { getMatches, getRevealRequests, respondToReveal, type MatchWithProfile } from '../../api/matches';
 import { getProfile } from '../../api/profiles';
 import type { RevealRequest } from '../../types/database';
+import { supabase } from '../../lib/supabase';
 
 const FILTERS = ['All', 'Veiled', 'Revealed', 'Acquaintance', 'Discreet'];
 
@@ -89,6 +91,19 @@ export const MatchesScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Mat
 
   useEffect(() => { loadData(); }, []);
 
+  useEffect(() => {
+    const channel = supabase
+      .channel('matches-screen')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'matches' },
+        () => { loadData(); },
+      )
+      .subscribe();
+
+    return () => { supabase.removeChannel(channel); };
+  }, [loadData]);
+
   const handleRevealResponse = async (request: RevealRequest, accept: boolean) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
@@ -121,86 +136,11 @@ export const MatchesScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Mat
   }
 
   return (
-    <ScrollView
-      style={styles.root}
-      showsVerticalScrollIndicator={false}
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={() => { setRefreshing(true); loadData(); }}
-          tintColor={C.gold}
-        />
-      }
-    >
-      <View style={styles.header}>
-        <Text style={styles.title}>Your Connections</Text>
-        <Text style={styles.subtitle}>
-          {matchRows.length} mutual{pendingReveals > 0 ? ` · ${pendingReveals} reveal pending` : ''}
-        </Text>
-
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
-          {FILTERS.map((f) => (
-            <TouchableOpacity
-              key={f}
-              onPress={() => setFilter(f)}
-              style={[
-                styles.filterPill,
-                filter === f
-                  ? { backgroundColor: C.goldDim, borderColor: C.borderGold }
-                  : { backgroundColor: 'transparent', borderColor: C.border },
-              ]}
-            >
-              <Text style={[styles.filterText, { color: filter === f ? C.goldLight : C.muted }]}>
-                {f}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      </View>
-
-      {/* Reveal request banners */}
-      {revealRequests.map((req) => {
-        const matchRow = matchRows.find((r) => r.match.id === req.match_id);
-        const requesterName = matchRow ? getCodename(matchRow.profile.id) : 'Someone';
-        return (
-          <View key={req.id} style={styles.revealBanner}>
-            <View style={styles.revealIcon}>
-              <Text style={{ fontSize: 18 }}>◎</Text>
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.revealTitle}>{requesterName} requested a reveal</Text>
-              {req.message && <Text style={styles.revealBody}>"{req.message}"</Text>}
-            </View>
-            <View style={styles.revealBtns}>
-              <TouchableOpacity
-                onPress={() => handleRevealResponse(req, true)}
-                style={styles.acceptBtn}
-              >
-                <Text style={styles.acceptText}>Accept</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => handleRevealResponse(req, false)}
-                style={styles.notYetBtn}
-              >
-                <Text style={styles.notYetText}>Not yet</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        );
-      })}
-
-      {/* Match list */}
-      <View style={styles.list}>
-        {filtered.length === 0 ? (
-          <View style={{ alignItems: 'center', paddingTop: 40 }}>
-            <Text style={{ fontFamily: 'CormorantGaramond-Light', fontSize: 20, color: C.muted }}>
-              No connections yet
-            </Text>
-            <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.ghost, marginTop: 8 }}>
-              Keep swiping in Discovery
-            </Text>
-          </View>
-        ) : filtered.map((row) => {
+    <View style={styles.root}>
+      <FlashList
+        data={filtered}
+        keyExtractor={(row) => row.match.id}
+        renderItem={({ item: row }) => {
           const m = row.profile;
           const codename = getCodename(m.id);
           const name = m.isVeiled ? codename : (m.realName ?? codename);
@@ -262,9 +202,87 @@ export const MatchesScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Mat
               </View>
             </TouchableOpacity>
           );
-        })}
-      </View>
-    </ScrollView>
+        }}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => { setRefreshing(true); loadData(); }}
+            tintColor={C.gold}
+          />
+        }
+        ListHeaderComponent={
+          <>
+            <View style={styles.header}>
+              <Text style={styles.title}>Your Connections</Text>
+              <Text style={styles.subtitle}>
+                {matchRows.length} mutual{pendingReveals > 0 ? ` · ${pendingReveals} reveal pending` : ''}
+              </Text>
+
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
+                {FILTERS.map((f) => (
+                  <TouchableOpacity
+                    key={f}
+                    onPress={() => setFilter(f)}
+                    style={[
+                      styles.filterPill,
+                      filter === f
+                        ? { backgroundColor: C.goldDim, borderColor: C.borderGold }
+                        : { backgroundColor: 'transparent', borderColor: C.border },
+                    ]}
+                  >
+                    <Text style={[styles.filterText, { color: filter === f ? C.goldLight : C.muted }]}>
+                      {f}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </View>
+
+            {/* Reveal request banners */}
+            {revealRequests.map((req) => {
+              const matchRow = matchRows.find((r) => r.match.id === req.match_id);
+              const requesterName = matchRow ? getCodename(matchRow.profile.id) : 'Someone';
+              return (
+                <View key={req.id} style={styles.revealBanner}>
+                  <View style={styles.revealIcon}>
+                    <Text style={{ fontSize: 18 }}>◎</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.revealTitle}>{requesterName} requested a reveal</Text>
+                    {req.message && <Text style={styles.revealBody}>"{req.message}"</Text>}
+                  </View>
+                  <View style={styles.revealBtns}>
+                    <TouchableOpacity
+                      onPress={() => handleRevealResponse(req, true)}
+                      style={styles.acceptBtn}
+                    >
+                      <Text style={styles.acceptText}>Accept</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => handleRevealResponse(req, false)}
+                      style={styles.notYetBtn}
+                    >
+                      <Text style={styles.notYetText}>Not yet</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+          </>
+        }
+        ListEmptyComponent={
+          <View style={{ alignItems: 'center', paddingTop: 40 }}>
+            <Text style={{ fontFamily: 'CormorantGaramond-Light', fontSize: 20, color: C.muted }}>
+              No connections yet
+            </Text>
+            <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.ghost, marginTop: 8 }}>
+              Keep swiping in Discovery
+            </Text>
+          </View>
+        }
+        contentContainerStyle={{ padding: 14, paddingTop: 0, paddingBottom: 100 }}
+      />
+    </View>
   );
 };
 
@@ -293,7 +311,6 @@ const styles = StyleSheet.create({
   acceptText: { fontFamily: 'DMSans-Medium', fontSize: 9, color: C.goldLight, letterSpacing: 0.9 },
   notYetBtn: { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 10, backgroundColor: 'transparent', borderWidth: 1, borderColor: C.border },
   notYetText: { fontFamily: 'DMSans', fontSize: 9, color: C.ghost, letterSpacing: 0.9 },
-  list: { padding: 14, paddingTop: 0, gap: 10, paddingBottom: 100 },
   matchRow: {
     flexDirection: 'row', alignItems: 'center', gap: 14, padding: 14, paddingHorizontal: 16,
     borderRadius: 22, backgroundColor: C.elevated, borderWidth: 1,
