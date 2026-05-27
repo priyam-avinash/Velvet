@@ -58,4 +58,7 @@ sleep 3
 # ── Start Expo (opens in this terminal window) ────────────────
 echo -e "${GREEN}✦  Starting Expo dev server → iOS Simulator${NC}"
 echo ""
-npx expo start --ios
+# --localhost forces Metro to bind to 127.0.0.1 instead of the LAN IP,
+# which is always reachable by the local simulator and avoids the
+# "Operation timed out" error when using exp://192.168.x.x:8081
+npx expo start --ios --localhost
