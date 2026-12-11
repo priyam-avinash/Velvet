@@ -13,9 +13,15 @@ export interface SendMessagePayload {
 
 export interface SendMessageResult extends Message {}
 
+const CONTENT_TYPES: Record<string, string> = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', webp: 'image/webp',
+  mp4: 'video/mp4', mov: 'video/quicktime',
+  m4a: 'audio/mp4', aac: 'audio/aac', caf: 'audio/x-caf',
+};
+
 async function uploadMedia(localUri: string, matchId: string): Promise<string> {
-  const ext = localUri.split('.').pop() ?? 'bin';
-  const objectKey = `chats/${matchId}/${Date.now()}.${ext}`;
+  const ext = (localUri.split('?')[0].split('.').pop() ?? '').toLowerCase();
+  if (!CONTENT_TYPES[ext]) throw new Error('This file type is not supported.');
 
   // Get a signed upload URL from R2 via Supabase Edge Function
   const { data: { session } } = await supabase.auth.getSession();
@@ -27,20 +33,24 @@ async function uploadMedia(localUri: string, matchId: string): Promise<string> {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${session?.access_token}`,
       },
-      body: JSON.stringify({ key: objectKey }),
+      body: JSON.stringify({ matchId, ext }),
     },
   );
 
   if (!res.ok) throw new Error('Failed to get upload URL');
-  const { uploadUrl } = await res.json();
+  const { uploadUrl, key } = (await res.json()) as { uploadUrl: string; key: string };
 
   // Upload via signed PUT
   const file = await fetch(localUri);
   const blob = await file.blob();
-  const uploadRes = await fetch(uploadUrl, { method: 'PUT', body: blob });
+  const uploadRes = await fetch(uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': CONTENT_TYPES[ext] },
+    body: blob,
+  });
   if (!uploadRes.ok) throw new Error('Media upload failed');
 
-  return objectKey;
+  return key;
 }
 
 export async function sendMessage(payload: SendMessagePayload): Promise<SendMessageResult> {

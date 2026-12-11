@@ -5,9 +5,12 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
+  Alert,
 } from 'react-native';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import * as Haptics from 'expo-haptics';
+import { PURCHASES_ENABLED, purchaseTier } from '../../lib/purchases';
+import type { MemberTier } from '../../types/database';
 import { C } from '../../constants/colors';
 import { MainTabParamList } from '../../navigation/MainTabNavigator';
 
@@ -73,7 +76,7 @@ const TIERS: TierDef[] = [
     color: C.goldLight,
     bg: C.goldDim,
     border: C.borderGold,
-    features: ['Everything in Obsidian', 'Velvet Concierge', 'Weekly curated intros', 'Gifting integration', 'Mood Ring analytics', 'Dedicated support', 'Annual gifting calendar'],
+    features: ['Everything in Obsidian', 'Velvet Concierge', 'Weekly curated intros', 'Mood Ring analytics', 'Dedicated support'],
     locked: [],
   },
 ];
@@ -160,7 +163,16 @@ export const PremiumScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pre
         {/* CTA */}
         {active.id !== 'pearl' && (
           <TouchableOpacity
-            onPress={() => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium)}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+              if (!PURCHASES_ENABLED) {
+                Alert.alert('Memberships open soon', "We'll let you know the moment upgrades are available.");
+                return;
+              }
+              purchaseTier(active.id as Exclude<MemberTier, 'pearl'>).catch((e) =>
+                Alert.alert('Purchase failed', e?.message ?? 'Please try again.'),
+              );
+            }}
             style={[
               styles.ctaBtn,
               active.id === 'velvet'

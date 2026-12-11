@@ -6,6 +6,7 @@ export type LifestyleTier = 1 | 2 | 3 | 4;
 export type OnboardingStep =
   | 'phone'
   | 'otp'
+  | 'age'
   | 'persona'
   | 'codename'
   | 'gender'
@@ -18,6 +19,7 @@ export type OnboardingStep =
 export interface Profile {
   id: number;
   dbId?: string;       // real Supabase UUID — used for all API calls
+  codename?: string;   // member's chosen codename (from profiles.codename)
   matchId?: string;    // UUID of the match row between this user and the viewer
   age: number;
   city: string;
@@ -71,6 +73,8 @@ export interface Message {
   viewedAt?: number;
   /** seconds until the media vanishes after being opened (from DB vanish_after_seconds) */
   vanishAfterSec?: number;
+  /** R2 object key for image / video / voice messages */
+  mediaKey?: string;
 }
 
 export interface UserProfile {
@@ -83,4 +87,7 @@ export interface UserProfile {
   lifestyle: LifestyleTier | null;
   commStyle: string | null;
   hasVoiceIntro: boolean;
+  birthDate?: string | null;      // yyyy-mm-dd, 18+ checked on the Age step
+  tosAcceptedAt?: string | null;
+  tosVersion?: string | null;
 }

@@ -28,7 +28,7 @@ export const PersonaScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <View style={styles.root}>
-      <Text style={styles.step}>Step 3 of 9</Text>
+      <Text style={styles.step}>Step 4 of 10</Text>
       <Text style={styles.heading}>What kind of connection{'\n'}are you seeking?</Text>
       <Text style={styles.sub}>You can be both. This shapes your discovery feed.</Text>
 

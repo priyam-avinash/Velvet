@@ -8,6 +8,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { FlashList, FlashListRef } from '@shopify/flash-list';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -24,6 +25,10 @@ import { RootStackParamList } from '../../navigation/RootNavigator';
 import { useChat } from '../../hooks/useChat';
 import { getCurrentUser } from '../../api/auth';
 import { purgeSession } from '../../api/purge';
+import * as ImagePicker from 'expo-image-picker';
+import { useVoiceRecorder } from '../../hooks/useVoiceRecorder';
+import { SafetySheet } from '../../components/molecules/SafetySheet';
+import { captureException } from '../../lib/sentry';
 import { getSuggestion, rephrase } from '../../api/wingman';
 import type { Message as DBMessage } from '../../types/database';
 
@@ -46,6 +51,7 @@ function toUIMessage(m: DBMessage, myId: string, matchId: string | number): Mess
     ts: new Date(m.created_at).getTime(),
     vanishAfterSec: m.vanish_after_seconds ?? undefined,
     viewedAt: m.viewed_at ? new Date(m.viewed_at).getTime() : undefined,
+    mediaKey: m.media_url ?? undefined,
     timer: m.vanish_after_seconds
       ? { sec: m.vanish_after_seconds, label: formatVanishLabel(m.vanish_after_seconds) }
       : undefined,
@@ -58,7 +64,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const matchIdNum = profile.id;
   const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(matchIdStr);
 
-  const codename = getCodename(profile.id);
+  const codename = profile.codename ?? getCodename(profile.id);
   const displayName = profile.isVeiled ? codename : (profile.realName ?? codename);
 
   const { detected: screenshotWarn } = useScreenshotDetection();
@@ -77,12 +83,12 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
   const [purgeStep, setPurgeStep] = useState(0);
   const [showWingman, setShowWingman] = useState(false);
   const [showRevealBanner, setShowRevealBanner] = useState(profile.revealState === 'pending');
-  const [voiceRec, setVoiceRec] = useState(false);
-  const [voiceSec, setVoiceSec] = useState(0);
   const [wingmanLoading, setWingmanLoading] = useState(false);
-  // Local optimistic messages for mock (non-UUID) sessions
-  const [localMsgs, setLocalMsgs] = useState<Message[]>([]);
-  const voiceTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [showSafety, setShowSafety] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const voice = useVoiceRecorder(60);
+  const voiceRec = voice.recording;
+  const voiceSec = voice.elapsed;
   const flashListRef = useRef<FlashListRef<Message>>(null);
 
   useEffect(() => {
@@ -90,7 +96,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
   }, []);
 
   // useChat handles all store subscriptions with useShallow internally — no infinite loop
-  const { messages: dbMessages, sendText: sendTextAPI, markMessageViewed } = useChat({
+  const { messages: dbMessages, sendText: sendTextAPI, sendMedia: sendMediaAPI, markMessageViewed } = useChat({
     matchId: matchIdStr,
     myProfileId: myUserId,
   });
@@ -98,35 +104,36 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
   // Convert DB messages to UI shape
   const dbUIMessages: Message[] = dbMessages.map((m) => toUIMessage(m, myUserId, matchIdNum));
 
-  // Final message list: prefer DB messages when we have a real UUID match
-  const allMsgs: Message[] = isUUID ? dbUIMessages : localMsgs;
+  const allMsgs: Message[] = isUUID ? dbUIMessages : [];
 
   useEffect(() => {
     flashListRef.current?.scrollToEnd({ animated: true });
   }, [allMsgs.length, showWingman]);
 
   const startVoice = useCallback(() => {
+    if (!isUUID) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    setVoiceRec(true);
-    setVoiceSec(0);
-    voiceTimer.current = setInterval(() => setVoiceSec((s) => s + 1), 1000);
-  }, []);
+    voice.start().catch((err) => captureException(err, { fn: 'startVoice' }));
+  }, [isUUID, voice]);
 
   const stopVoice = useCallback(() => {
-    if (voiceTimer.current) clearInterval(voiceTimer.current);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setVoiceRec(false);
-    setVoiceSec(0);
-    // Optimistic local voice message
-    const voiceMsg: Message = {
-      id: Date.now(),
-      matchId: matchIdNum,
-      from: 'me',
-      type: 'voice',
-      ts: Date.now(),
-    };
-    setLocalMsgs((prev) => [...prev, voiceMsg]);
-  }, [matchIdNum]);
+    voice.stop().catch((err) => captureException(err, { fn: 'stopVoice' }));
+  }, [voice]);
+
+  // When a recording finishes, upload and send it as a voice note.
+  useEffect(() => {
+    if (!voice.recorded || !voice.recordingUri || !isUUID) return;
+    const uri = voice.recordingUri;
+    voice.reset();
+    setUploading(true);
+    sendMediaAPI(uri, 'voice')
+      .catch((err) => {
+        captureException(err, { fn: 'sendVoice' });
+        Alert.alert('Voice note failed', 'Could not send your voice note. Please try again.');
+      })
+      .finally(() => setUploading(false));
+  }, [voice.recorded, voice.recordingUri, isUUID, sendMediaAPI, voice]);
 
   const sendText = useCallback(async (t?: string) => {
     const txt = (t ?? input).trim();
@@ -135,47 +142,56 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
     setInput('');
     setShowWingman(false);
 
-    if (isUUID && myUserId) {
-      sendTextAPI(txt).catch((err) => {
-        console.error('sendText failed:', err);
-        Alert.alert('Message failed', 'Could not send. Please try again.');
-      });
-    } else {
-      // Mock / offline: add locally
-      const msg: Message = {
-        id: Date.now(),
-        matchId: matchIdNum,
-        from: 'me',
-        type: 'text',
-        text: txt,
-        ts: Date.now(),
-      };
-      setLocalMsgs((prev) => [...prev, msg]);
-    }
-  }, [input, isUUID, myUserId, matchIdNum, sendTextAPI]);
+    if (!isUUID || !myUserId) return;
+    sendTextAPI(txt).catch((err) => {
+      captureException(err, { fn: 'sendText' });
+      setInput(txt);
+      Alert.alert('Message failed', 'Could not send. Please try again.');
+    });
+  }, [input, isUUID, myUserId, sendTextAPI]);
 
-  const sendMedia = useCallback((type: 'image' | 'video') => {
+  const sendMedia = useCallback(async (type: 'image' | 'video') => {
+    if (!isUUID) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    const msg: Message = {
-      id: Date.now(),
-      matchId: matchIdNum,
-      from: 'me',
-      type,
-      ts: Date.now(),
-    };
-    setLocalMsgs((prev) => [...prev, msg]);
     setShowMedia(false);
-  }, [matchIdNum]);
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Photos access needed', 'Allow photo library access in Settings to share media.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: type === 'image' ? ['images'] : ['videos'],
+      quality: 0.8,
+      videoMaxDuration: 60,
+      allowsEditing: false,
+    });
+    if (result.canceled || !result.assets?.[0]?.uri) return;
+    setUploading(true);
+    try {
+      await sendMediaAPI(result.assets[0].uri, type, timer.sec);
+    } catch (err: any) {
+      captureException(err, { fn: 'sendMedia' });
+      Alert.alert('Upload failed', err?.message ?? 'Could not send. Please try again.');
+    } finally {
+      setUploading(false);
+    }
+  }, [isUUID, sendMediaAPI, timer.sec]);
 
   const handlePurge = useCallback(async () => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     if (isUUID) {
-      try { await purgeSession(matchIdStr); } catch (err) { console.error('Purge failed:', err); }
+      try {
+        await purgeSession(matchIdStr);
+      } catch (err) {
+        captureException(err, { fn: 'purgeSession' });
+        setShowPurge(false);
+        setPurgeStep(0);
+        Alert.alert('Purge failed', 'Nothing was deleted. Please try again.');
+        return;
+      }
     }
     purgeChat(matchIdStr);
-    setLocalMsgs([]);
-    setShowPurge(false);
-    setPurgeStep(0);
+    setPurgeStep(2);
   }, [isUUID, matchIdStr, purgeChat]);
 
   // ── Wingman ────────────────────────────────────────────────
@@ -186,8 +202,6 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
     try {
       const result = await getSuggestion(matchIdStr, wingmanMessages);
       return result.suggestion;
-    } catch {
-      return "I find that genuinely interesting.";
     } finally {
       setWingmanLoading(false);
     }
@@ -198,8 +212,6 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
     try {
       const result = await rephrase(matchIdStr, wingmanMessages, draft);
       return result.suggestion;
-    } catch {
-      return draft;
     } finally {
       setWingmanLoading(false);
     }
@@ -214,8 +226,8 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
         <View style={styles.screenshotWarn}>
           <Text style={{ fontSize: 16 }}>⚠️</Text>
           <View>
-            <Text style={styles.warnTitle}>Screenshot attempt detected</Text>
-            <Text style={styles.warnSub}>This has been logged. Discretion is everything.</Text>
+            <Text style={styles.warnTitle}>Screenshot detected</Text>
+            <Text style={styles.warnSub}>Please respect their privacy. Discretion is everything.</Text>
           </View>
         </View>
       )}
@@ -234,9 +246,16 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
             {displayName}
           </Text>
           <Text style={styles.chatSub}>
-            {profile.isVeiled ? '◎ Veiled · ' : '✓ Verified · '}msgs vanish 48h
+            {profile.isVeiled ? '◎ Veiled · ' : '✦ Revealed · '}{uploading ? 'sending…' : 'media vanishes after viewing'}
           </Text>
         </View>
+        <Sq
+          size={36} radius={13} color={C.muted}
+          onPress={() => setShowSafety(true)}
+          fontSize={15}
+        >
+          ⋯
+        </Sq>
         <Sq
           size={36} radius={13} color={C.blush}
           onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy); setShowPurge(true); }}
@@ -275,7 +294,9 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
         showsVerticalScrollIndicator={false}
         ListHeaderComponent={
           <View style={styles.connectedBadge}>
-            <Text style={styles.connectedText}>✦ Connected · Messages vanish in 48h</Text>
+            <Text style={styles.connectedText}>
+              {isUUID ? '✦ Connected · Photos, videos & voice notes vanish after viewing' : '◎ This connection is no longer available'}
+            </Text>
           </View>
         }
         style={styles.messageArea}
@@ -345,6 +366,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
 
         <View style={[styles.textInputWrap, { borderColor: input ? C.borderMid : C.border }]}>
           <TextInput
+            editable={isUUID}
             value={input}
             onChangeText={setInput}
             placeholder="Say something real…"
@@ -378,6 +400,18 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
         )}
       </View>
 
+      <SafetySheet
+        visible={showSafety}
+        targetId={profile.dbId}
+        targetName={displayName}
+        matchId={isUUID ? matchIdStr : undefined}
+        onClose={() => setShowSafety(false)}
+        onBlocked={() => {
+          purgeChat(matchIdStr);
+          navigation.goBack();
+        }}
+      />
+
       {/* Purge Modal */}
       {showPurge && (
         <View style={styles.purgeOverlay}>
@@ -397,19 +431,27 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
                   <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.muted }}>Cancel</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  onPress={() => setPurgeStep(1)}
+                  onPress={() => { setPurgeStep(1); handlePurge(); }}
                   style={[styles.purgeBtn, styles.purgeBtnDestructive]}
                 >
                   <Text style={styles.purgeDestructiveText}>Purge Everything</Text>
                 </TouchableOpacity>
               </View>
             </View>
+          ) : purgeStep === 1 ? (
+            <View style={styles.purgeSuccess}>
+              <ActivityIndicator color={C.blush} size="large" />
+              <Text style={[styles.purgeSuccessBody, { marginTop: 16 }]}>Erasing…</Text>
+            </View>
           ) : (
             <View style={styles.purgeSuccess}>
               <Text style={{ fontSize: 44, marginBottom: 16 }}>🔥</Text>
               <Text style={styles.purgeSuccessTitle}>Like it never happened.</Text>
               <Text style={styles.purgeSuccessBody}>Everything between you has been erased. You're clear.</Text>
-              <TouchableOpacity onPress={handlePurge} style={styles.purgeCloseBtn}>
+              <TouchableOpacity
+                onPress={() => { setShowPurge(false); setPurgeStep(0); navigation.goBack(); }}
+                style={styles.purgeCloseBtn}
+              >
                 <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.muted }}>Close</Text>
               </TouchableOpacity>
             </View>

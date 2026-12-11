@@ -60,6 +60,9 @@ export interface CreateProfilePayload {
   has_voice_intro?: boolean;
   age?: number;
   city?: string;
+  birth_date: string;
+  tos_accepted_at: string;
+  tos_version: string;
 }
 
 export async function createOrUpdateProfileFromOnboarding(
@@ -79,8 +82,10 @@ export async function createOrUpdateProfileFromOnboarding(
     lifestyle_tier: payload.lifestyle_tier ?? 1,
     comm_style: payload.comm_style ?? null,
     voice_intro_url: payload.has_voice_intro ? '' : null,
-    age: payload.age ?? null,
     city: payload.city ?? null,
+    birth_date: payload.birth_date,
+    tos_accepted_at: payload.tos_accepted_at,
+    tos_version: payload.tos_version,
     veil_enabled: true,
     ghost_mode: false,
   };
@@ -88,7 +93,7 @@ export async function createOrUpdateProfileFromOnboarding(
   const { data, error } = await supabase
     .from('profiles')
     .upsert(
-      { id: user.id, ...updatePayload, is_verified: false },
+      { id: user.id, ...updatePayload },
       { onConflict: 'id' },
     )
     .select()

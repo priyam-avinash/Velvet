@@ -60,26 +60,27 @@ export const OtpScreen: React.FC<Props> = ({ navigation }) => {
         // user we treat them as returning and skip ahead.
         const { data: existing } = await supabase
           .from('profiles')
-          .select('id, mode, gender')
+          .select('id, mode, gender, birth_date')
           .eq('id', userId)
           .maybeSingle();
 
         const existingRow = existing as
-          | { id: string; mode: string | null; gender: string | null }
+          | { id: string; mode: string | null; gender: string | null; birth_date: string | null }
           | null;
 
         if (
           existingRow &&
           !isNewUser &&
           existingRow.mode &&
-          existingRow.gender
+          existingRow.gender &&
+          existingRow.birth_date
         ) {
           // Returning, fully-onboarded user — finish onboarding.
           useAuthStore.getState().setOnboarded(true);
           // RootNavigator will swap to Main on auth state change.
         } else {
-          setOnboardingStep('persona');
-          navigation.navigate('Persona');
+          setOnboardingStep('age');
+          navigation.navigate('Age');
         }
       } catch (e: any) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -140,7 +141,7 @@ export const OtpScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <View style={styles.root}>
-      <Text style={styles.step}>Step 2 of 9</Text>
+      <Text style={styles.step}>Step 2 of 10</Text>
       <Text style={styles.heading}>Enter the{'\n'}code.</Text>
       <Text style={styles.sub}>
         Sent to{' '}

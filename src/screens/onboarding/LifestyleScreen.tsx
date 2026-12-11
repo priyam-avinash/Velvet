@@ -15,6 +15,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { OnboardingParamList } from '../../navigation/OnboardingNavigator';
 import { createOrUpdateProfileFromOnboarding, setOpenToTags } from '../../api/profiles';
 import { captureException } from '../../lib/sentry';
+import { TOS_VERSION } from '../../constants/legal';
 
 type Props = NativeStackScreenProps<OnboardingParamList, 'Lifestyle'>;
 
@@ -40,14 +41,24 @@ export const LifestyleScreen: React.FC<Props> = ({ navigation }) => {
 
     // Persist to DB. If this fails we keep them on this screen with a retry.
     try {
+      if (!userProfile.birthDate || !userProfile.tosAcceptedAt) {
+        // Draft from an older build that skipped the Age step.
+        setSubmitting(false);
+        navigation.navigate('Age');
+        return;
+      }
       await createOrUpdateProfileFromOnboarding({
         codename: userProfile.codename,
         mode: (userProfile.mode ?? 'discreet') as any,
-        gender: (userProfile.gender as any) ?? null,
+        // DB enum is male | female | nonbinary | other; the UI offers LGBTQ+
+        gender: userProfile.gender === 'lgbtq' ? 'other' : userProfile.gender ?? null,
         preferred_genders: userProfile.preferredGenders ?? [],
         lifestyle_tier: lifestyle,
         comm_style: userProfile.commStyle ?? undefined,
         has_voice_intro: !!userProfile.hasVoiceIntro,
+        birth_date: userProfile.birthDate,
+        tos_accepted_at: userProfile.tosAcceptedAt,
+        tos_version: userProfile.tosVersion ?? TOS_VERSION,
       });
 
       if (userProfile.openTo?.length) {
@@ -64,11 +75,11 @@ export const LifestyleScreen: React.FC<Props> = ({ navigation }) => {
       );
       setSubmitting(false);
     }
-  }, [lifestyle, submitting, updateProfile, setOnboarded, userProfile]);
+  }, [lifestyle, submitting, updateProfile, setOnboarded, userProfile, navigation]);
 
   return (
     <View style={styles.root}>
-      <Text style={styles.step}>Step 9 of 9</Text>
+      <Text style={styles.step}>Step 10 of 10</Text>
       <Text style={styles.heading}>Your lifestyle{'\n'}tier.</Text>
       <Text style={styles.sub}>This is shown as a discreet symbol. Never a number.</Text>
 

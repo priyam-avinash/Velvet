@@ -18,11 +18,9 @@
       "bundleIdentifier": "com.velvet.connect",
       "buildNumber": "1",
       "infoPlist": {
-        "NSCameraUsageDescription": "Velvet uses the camera to capture profile photos and verification selfies.",
-        "NSPhotoLibraryUsageDescription": "Velvet uses your photo library to set profile pictures and share moments with connections.",
-        "NSPhotoLibraryAddUsageDescription": "Velvet saves images you choose to your library.",
-        "NSMicrophoneUsageDescription": "Velvet uses the microphone to record your voice intro and voice messages.",
-        "NSFaceIDUsageDescription": "Velvet uses Face ID to keep your private chats secure.",
+        "NSCameraUsageDescription": "Velvet uses the camera so you can take a profile photo.",
+        "NSPhotoLibraryUsageDescription": "Velvet uses your photo library so you can set a profile photo and share photos or videos in your private chats.",
+        "NSMicrophoneUsageDescription": "Velvet uses the microphone to record your voice intro and voice notes.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
@@ -39,10 +37,12 @@
         "android.permission.CAMERA",
         "android.permission.READ_MEDIA_IMAGES",
         "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.RECORD_AUDIO"
+      ],
+      "blockedPermissions": [
         "android.permission.READ_MEDIA_AUDIO",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.USE_BIOMETRIC",
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.SYSTEM_ALERT_WINDOW"
       ]
     },
     "web": {
@@ -54,22 +54,12 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Velvet uses your photo library so you can set a profile picture and share moments.",
-          "cameraPermission": "Velvet uses the camera to capture profile photos and verification selfies."
-        }
-      ],
-      [
-        "expo-local-authentication",
-        {
-          "faceIDPermission": "Velvet uses Face ID to keep your private chats secure."
+          "photosPermission": "Velvet uses your photo library so you can set a profile photo and share photos or videos in your private chats.",
+          "cameraPermission": "Velvet uses the camera so you can take a profile photo.",
+          "microphonePermission": false
         }
       ]
     ],
-    "extra": {
-      "eas": {
-        "projectId": "00000000-0000-0000-0000-000000000000"
-      }
-    },
-    "owner": "velvet"
+    "description": "Velvet \u2014 private, intentional connections for adults. Veiled profiles, mutual reveals, vanishing media."
   }
 }

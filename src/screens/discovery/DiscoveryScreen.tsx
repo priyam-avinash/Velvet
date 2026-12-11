@@ -24,12 +24,13 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { C } from '../../constants/colors';
 import { Profile } from '../../types';
 import { Tag, VeiledAvatar, RealAvatar, Sq } from '../../components/atoms';
+import { SafetySheet } from '../../components/molecules/SafetySheet';
 import { getCodename } from '../../utils/codename';
 import { useMatchStore } from '../../store/useMatchStore';
 import { MainTabParamList } from '../../navigation/MainTabNavigator';
 import { RootStackParamList } from '../../navigation/RootNavigator';
 import { captureException } from '../../lib/sentry';
-import { getDiscoveryFeed, type DiscoveryProfile } from '../../api/profiles';
+import { getDiscoveryFeed, getMyProfile, updateProfile as updateMyProfile, type DiscoveryProfile } from '../../api/profiles';
 import { swipe, requestReveal } from '../../api/matches';
 import { getCurrentUser } from '../../api/auth';
 
@@ -63,57 +64,10 @@ function toUIProfile(p: DiscoveryProfile, index: number): Profile {
     prompts: p.prompts.map((pr) => ({ q: pr.question, a: pr.answer })),
     commStyle: p.comm_style ?? '',
     openTo: p.openTo,
+    codename: p.codename,
   };
 }
 
-const MOCK_PROFILES: Profile[] = [
-  {
-    id: 0, age: 31, city: 'Bandra, Mumbai', mode: 'discreet', tier: 'obsidian',
-    accentColor: C.blush, gradient: '', lifestyle: 3, verified: true, hasVoice: true,
-    isVeiled: true, revealState: 'none', commStyle: 'Slow burn',
-    openTo: ['Deep conversation', 'Weekend escapes', 'Emotional connection'],
-    prompts: [
-      { q: 'I unwind by…', a: 'Long drives after midnight with no destination in mind.' },
-      { q: 'What I value most…', a: "Silence that doesn't feel awkward. Rare thing." },
-    ],
-  },
-  {
-    id: 1, age: 44, city: 'Lutyens, Delhi', mode: 'acquaintance', tier: 'velvet',
-    accentColor: C.gold, gradient: '', lifestyle: 4, verified: true, hasVoice: false,
-    isVeiled: false, revealState: 'revealed', realName: 'Arjun M.', commStyle: 'Direct',
-    openTo: ['Gifting', 'Travel', 'Mentorship'],
-    prompts: [
-      { q: 'My ideal evening…', a: 'Private table, single malt, no phones.' },
-    ],
-  },
-  {
-    id: 2, age: 28, city: 'Koramangala, Bangalore', mode: 'acquaintance', tier: 'onyx',
-    accentColor: '#7FB5A0', gradient: '', lifestyle: 3, verified: false, hasVoice: true,
-    isVeiled: true, revealState: 'none', commStyle: 'Playful',
-    openTo: ['Experiences', 'Mentorship', 'Discretion first'],
-    prompts: [
-      { q: 'Selective about…', a: 'Energy. I can tell in the first five minutes.' },
-    ],
-  },
-  {
-    id: 3, age: 36, city: 'Juhu, Mumbai', mode: 'discreet', tier: 'velvet',
-    accentColor: '#9B8FE0', gradient: '', lifestyle: 4, verified: true, hasVoice: false,
-    isVeiled: true, revealState: 'none', commStyle: 'Intense',
-    openTo: ['Art', 'Philosophy', 'Slow mornings'],
-    prompts: [
-      { q: 'My perfect day…', a: 'Starts with rain and ends with honesty.' },
-    ],
-  },
-  {
-    id: 4, age: 29, city: 'Indiranagar, Bangalore', mode: 'acquaintance', tier: 'pearl',
-    accentColor: '#7FB5A0', gradient: '', lifestyle: 2, verified: false, hasVoice: true,
-    isVeiled: false, revealState: 'revealed', realName: 'Priya K.', commStyle: 'Warm',
-    openTo: ['Deep conversation', 'Experiences', 'Fitness'],
-    prompts: [
-      { q: 'I notice…', a: 'How people treat strangers. Says everything.' },
-    ],
-  },
-];
 
 type Props = CompositeScreenProps<
   BottomTabScreenProps<MainTabParamList, 'Discover'>,
@@ -135,11 +89,14 @@ export const DiscoveryScreen: React.FC<Props> = ({
   const [showRevealModal, setShowRevealModal] = useState(false);
   const [revealSent, setRevealSent] = useState(false);
   const [myUserId, setMyUserId] = useState('');
+  const [loadError, setLoadError] = useState(false);
+  const [showSafety, setShowSafety] = useState(false);
 
   const addMatch = useMatchStore((s) => s.addMatch);
 
   // ── Load feed ───────────────────────────────────────────────
   useEffect(() => {
+    getMyProfile().then((me) => setGhost(me.ghost_mode)).catch(() => undefined);
     getCurrentUser()
       .then((user) => {
         setMyUserId(user?.id ?? '');
@@ -151,7 +108,7 @@ export const DiscoveryScreen: React.FC<Props> = ({
       })
       .catch((err) => {
         captureException(err, { ctx: 'discovery feed' });
-        setAllProfiles(MOCK_PROFILES);
+        setLoadError(true);
       })
       .finally(() => setLoading(false));
   }, []);
@@ -176,7 +133,7 @@ export const DiscoveryScreen: React.FC<Props> = ({
     () => dbProfiles.find((p) => p.id === profile?.dbId) ?? null,
     [dbProfiles, profile],
   );
-  const codename = profile ? getCodename(profile.id) : '';
+  const codename = profile ? (profile.codename ?? getCodename(profile.id)) : '';
   const displayName = profile?.isVeiled ? codename : (profile?.realName ?? codename);
   const tier = profile ? (TIER_MAP[profile.tier] ?? TIER_MAP.pearl) : TIER_MAP.pearl;
 
@@ -215,17 +172,23 @@ export const DiscoveryScreen: React.FC<Props> = ({
     const currentDb = dbProfile;
     // Advance to next card immediately so returning from chat shows fresh profile
     advanceProfile();
-    addMatch(currentProfile);
-    setMatchProfile(currentProfile);
-    setMatchedId(undefined);
     if (currentDb) {
       swipe(currentDb.id, 'like')
         .then((result) => {
+          // Only a mutual like is a connection — celebrate it then.
           if (result.matched && result.matchId) {
+            const matched = { ...currentProfile, matchId: result.matchId };
+            addMatch(matched);
             setMatchedId(result.matchId);
+            setMatchProfile(matched);
           }
         })
-        .catch((err) => captureException(err, { ctx: 'swipe' }));
+        .catch((err) => {
+          captureException(err, { ctx: 'swipe' });
+          if (String(err?.message ?? '').includes('row-level security')) {
+            Alert.alert('Daily limit reached', "You've used today's connects. More arrive tomorrow.");
+          }
+        });
     }
   }, [profile, dbProfile, addMatch, advanceProfile]);
 
@@ -235,15 +198,23 @@ export const DiscoveryScreen: React.FC<Props> = ({
     const currentProfile = profile;
     const currentDb = dbProfile;
     advanceProfile();
-    addMatch(currentProfile);
-    setMatchProfile(currentProfile);
-    setMatchedId(undefined);
     if (currentDb) {
       swipe(currentDb.id, 'like')
         .then((result) => {
-          if (result.matched && result.matchId) setMatchedId(result.matchId);
+          // Only a mutual like is a connection — celebrate it then.
+          if (result.matched && result.matchId) {
+            const matched = { ...currentProfile, matchId: result.matchId };
+            addMatch(matched);
+            setMatchedId(result.matchId);
+            setMatchProfile(matched);
+          }
         })
-        .catch((err) => captureException(err, { ctx: 'swipe' }));
+        .catch((err) => {
+          captureException(err, { ctx: 'swipe' });
+          if (String(err?.message ?? '').includes('row-level security')) {
+            Alert.alert('Daily limit reached', "You've used today's connects. More arrive tomorrow.");
+          }
+        });
     }
   }, [profile, dbProfile, addMatch, advanceProfile]);
 
@@ -315,10 +286,10 @@ export const DiscoveryScreen: React.FC<Props> = ({
     return (
       <View style={[styles.root, { alignItems: 'center', justifyContent: 'center', gap: 16 }]}>
         <Text style={{ fontFamily: 'CormorantGaramond-Light', fontSize: 22, color: C.cream }}>
-          {profiles.length === 0 ? `No ${filter === 'All' ? '' : filter + ' '}profiles` : 'All caught up'}
+          {loadError ? "Couldn't load profiles" : profiles.length === 0 ? `No ${filter === 'All' ? '' : filter + ' '}profiles` : 'All caught up'}
         </Text>
         <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.muted, textAlign: 'center', lineHeight: 18 }}>
-          {filter !== 'All' ? 'Try a different filter' : 'Check back later for new connections'}
+          {loadError ? 'Check your connection and try again' : filter !== 'All' ? 'Try a different filter' : 'Check back later for new connections'}
         </Text>
         <TouchableOpacity
           onPress={() => {
@@ -329,7 +300,8 @@ export const DiscoveryScreen: React.FC<Props> = ({
               setIdx(0);
               getDiscoveryFeed(50)
                 .then((feed) => { setDbProfiles(feed); setAllProfiles(feed.map(toUIProfile)); })
-                .catch(() => setAllProfiles(MOCK_PROFILES))
+                .then(() => setLoadError(false))
+                .catch(() => setLoadError(true))
                 .finally(() => setLoading(false));
             }
           }}
@@ -350,12 +322,19 @@ export const DiscoveryScreen: React.FC<Props> = ({
         <View>
           <Text style={styles.logo}>VELVET</Text>
           <Text style={styles.locationText}>
-            {ghost ? '👻 Ghost · Invisible' : '◎ Mumbai · 24 nearby'}
+            {ghost ? '👻 Ghost · Invisible' : `◎ ${profiles.length} to discover`}
           </Text>
         </View>
         <View style={styles.headerActions}>
           <TouchableOpacity
-            onPress={() => setGhost((g) => !g)}
+            onPress={() => {
+              const next = !ghost;
+              setGhost(next);
+              updateMyProfile({ ghost_mode: next }).catch((err) => {
+                setGhost(!next);
+                captureException(err, { ctx: 'ghost toggle' });
+              });
+            }}
             style={[
               styles.ghostBtn,
               ghost && { backgroundColor: 'rgba(160,140,220,0.14)', borderColor: 'rgba(160,140,220,0.28)' },
@@ -474,14 +453,13 @@ export const DiscoveryScreen: React.FC<Props> = ({
                 {profile.isVeiled ? 'Reveals on mutual agreement only' : 'Verified · Photos unlocked'}
               </Text>
             </View>
-            {profile.isVeiled && (
-              <TouchableOpacity
-                onPress={() => { setShowRevealModal(true); setRevealSent(false); }}
-                style={styles.revealBtn}
-              >
-                <Text style={styles.revealBtnText}>Request ›</Text>
-              </TouchableOpacity>
-            )}
+            <TouchableOpacity
+              onPress={() => setShowSafety(true)}
+              style={styles.revealBtn}
+              accessibilityLabel={`Report or block ${displayName}`}
+            >
+              <Text style={styles.revealBtnText}>⋯</Text>
+            </TouchableOpacity>
           </View>
 
           {/* Chat is only accessible after a match — no button here */}
@@ -494,9 +472,9 @@ export const DiscoveryScreen: React.FC<Props> = ({
         <Sq size={50} color={C.blush} fontSize={18}
           onPress={handlePass}>✕</Sq>
 
-        {/* Reveal request */}
+        {/* Report / block */}
         <Sq size={42} color="#B09CE8" fontSize={15}
-          onPress={() => { setShowRevealModal(true); setRevealSent(false); }}>◎</Sq>
+          onPress={() => setShowSafety(true)}>⚑</Sq>
 
         {/* Super connect (gold star) */}
         <Sq size={62} color={C.gold} glow={C.gold} fontSize={22}
@@ -563,6 +541,14 @@ export const DiscoveryScreen: React.FC<Props> = ({
         </View>
       )}
 
+      <SafetySheet
+        visible={showSafety}
+        targetId={dbProfile?.id}
+        targetName={displayName || 'this member'}
+        onClose={() => setShowSafety(false)}
+        onBlocked={advanceProfile}
+      />
+
       {/* Match Overlay */}
       {matchProfile && (
         <View style={styles.matchOverlay}>
@@ -572,7 +558,7 @@ export const DiscoveryScreen: React.FC<Props> = ({
           <Text style={styles.matchTitle}>A Connection</Text>
           <Text style={styles.matchSub}>Mutual interest confirmed</Text>
           <Text style={styles.matchBody}>
-            You can chat freely. Messages vanish in 48h.
+            You can chat freely. Media you share can be set to vanish.
             {matchProfile.isVeiled ? '\nIdentity remains veiled until mutual reveal.' : ''}
           </Text>
           <View style={styles.matchActions}>

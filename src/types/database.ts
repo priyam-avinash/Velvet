@@ -55,6 +55,7 @@ export interface Database {
           comm_style: string | null;
           is_verified: boolean;
           tos_accepted_at: string | null;
+          birth_date: string | null;
           tos_version: string | null;
           deleted_at: string | null;
           created_at: string;
@@ -79,6 +80,7 @@ export interface Database {
           comm_style?: string | null;
           is_verified?: boolean;
           tos_accepted_at?: string | null;
+          birth_date?: string | null;
           tos_version?: string | null;
           deleted_at?: string | null;
           created_at?: string;
@@ -287,7 +289,23 @@ export interface Database {
       };
     };
     Views: { [_ in never]: never };
-    Functions: { [_ in never]: never };
+    Functions: {
+      block_user: { Args: { _target: string }; Returns: undefined };
+      report_user: {
+        Args: {
+          _target: string;
+          _reason: string;
+          _details?: string | null;
+          _match?: string | null;
+          _block?: boolean;
+        };
+        Returns: string;
+      };
+      my_swipe_quota: {
+        Args: Record<string, never>;
+        Returns: { tier: MemberTier; daily_limit: number; used_today: number; remaining: number }[];
+      };
+    };
     Enums: {
       user_mode: UserMode;
       member_tier: MemberTier;

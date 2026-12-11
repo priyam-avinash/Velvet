@@ -41,7 +41,7 @@ export const VoiceScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <View style={styles.root}>
-      <Text style={styles.step}>Step 7 of 9</Text>
+      <Text style={styles.step}>Step 8 of 10</Text>
       <Text style={styles.heading}>Introduce yourself{'\n'}in your own voice.</Text>
       <Text style={styles.sub}>
         30 seconds. No script. Just you. This is the most intimate thing on your profile.

@@ -153,7 +153,7 @@ export const CodenameScreen: React.FC<Props> = ({ navigation }) => {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.step}>Step 4 of 9</Text>
+        <Text style={styles.step}>Step 5 of 10</Text>
         <Text style={styles.heading}>Your identity,{'\n'}veiled.</Text>
         <Text style={styles.sub}>
           Until you choose to reveal yourself, the world will know you only as:

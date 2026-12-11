@@ -7,6 +7,7 @@ import {
   ScrollView,
   Alert,
   ActivityIndicator,
+  Linking,
 } from 'react-native';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import * as Haptics from 'expo-haptics';
@@ -23,18 +24,23 @@ import { Audio } from 'expo-av';
 import { VoiceWaveform } from '../../components/molecules';
 import { updateProfile, getMyProfile } from '../../api/profiles';
 import { captureException } from '../../lib/sentry';
+import { deleteMyAccount } from '../../api/safety';
+import { LEGAL } from '../../constants/legal';
+import { PromptEditor, type EditablePrompt } from '../../components/molecules/PromptEditor';
 
-const PROMPTS = [
-  { q: 'I unwind by…', a: 'Long drives after midnight with no destination in mind.' },
-  { q: 'What I value most…', a: "Silence that doesn't feel awkward." },
-  { q: 'The kind of presence I seek…', a: 'Someone who listens before they speak.' },
-];
+function openLegal(url: string, label: string) {
+  if (!url) {
+    Alert.alert(label, 'This page is not available yet.');
+    return;
+  }
+  Linking.openURL(url).catch(() => Alert.alert(label, 'Could not open the page.'));
+}
 
 const PRIVACY_SETTINGS = [
-  { icon: '◎', label: 'Location precision', val: 'Neighbourhood only' },
   { icon: '◈', label: 'Photo visibility', val: 'After mutual reveal' },
-  { icon: '◷', label: 'Default message timer', val: '48 hours' },
-  { icon: '🔥', label: 'Scheduled purge', val: 'Every Sunday, midnight' },
+  { icon: '◷', label: 'Shared media', val: 'Vanishes after viewing' },
+  { icon: '◎', label: 'Screenshots in chat', val: 'Blocked / flagged' },
+  { icon: '🔥', label: 'Purge a conversation', val: 'Any time, from the chat' },
 ];
 
 export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Profile'>> = () => {
@@ -45,6 +51,10 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
   const [codename, setCodename] = useState('');
   const [profileAge, setProfileAge] = useState<number | null>(null);
   const [profileCity, setProfileCity] = useState('');
+  const [prompts, setPromptsState] = useState<EditablePrompt[]>([]);
+  const [openTo, setOpenTo] = useState<string[]>([]);
+  const [showPromptEditor, setShowPromptEditor] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     getCurrentUser().then((u) => {
@@ -54,6 +64,8 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
           setCodename(p.codename ?? '');
           setProfileAge(p.age ?? null);
           setProfileCity(p.city ?? '');
+          setPromptsState(p.prompts.map((x) => ({ question: x.question, answer: x.answer })));
+          setOpenTo(p.openTo);
         }).catch(() => {}); // silently ignore if profile not loaded
       }
     });
@@ -239,8 +251,8 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
     setUploadingVoice(true);
     try {
       const path = await uploadVoiceIntro(recordingUri, myUserId);
-      const signedUrl = await getSignedUrl(path);
-      await updateProfile({ voice_intro_url: signedUrl });
+      // Store the storage path — signed URLs expire; readers sign on demand.
+      await updateProfile({ voice_intro_url: path });
       setVoiceSaved(true);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e: any) {
@@ -435,15 +447,22 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Your Prompts</Text>
-            <Text style={styles.editLink}>Edit</Text>
+            <TouchableOpacity onPress={() => setShowPromptEditor(true)}>
+              <Text style={styles.editLink}>{prompts.length ? 'Edit' : 'Add'}</Text>
+            </TouchableOpacity>
           </View>
-          {PROMPTS.map((p, i) => (
+          {prompts.length === 0 && (
+            <TouchableOpacity onPress={() => setShowPromptEditor(true)} style={styles.promptItem}>
+              <Text style={styles.promptA}>Add up to three prompts so connections can get a sense of you.</Text>
+            </TouchableOpacity>
+          )}
+          {prompts.map((p, i) => (
             <View
-              key={i}
-              style={[styles.promptItem, i < PROMPTS.length - 1 && styles.promptDivider]}
+              key={p.question}
+              style={[styles.promptItem, i < prompts.length - 1 && styles.promptDivider]}
             >
-              <Text style={styles.promptQ}>{p.q}</Text>
-              <Text style={styles.promptA}>{p.a}</Text>
+              <Text style={styles.promptQ}>{p.question}</Text>
+              <Text style={styles.promptA}>{p.answer}</Text>
             </View>
           ))}
         </View>
@@ -451,17 +470,16 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
         {/* Acquaintance terms */}
         <View style={[styles.card, { borderColor: C.borderGold }]}>
           <View style={styles.cardHeader}>
-            <Text style={[styles.cardTitle, { color: C.goldLight }]}>✦ Acquaintance Terms</Text>
-            <Text style={styles.editLink}>Edit</Text>
+            <Text style={[styles.cardTitle, { color: C.goldLight }]}>✦ Open To</Text>
           </View>
           <View style={styles.tagsWrap}>
-            {['Gifting', 'Travel', 'Deep conversation', 'Discretion first', 'Long-term'].map((t) => (
-              <Tag key={t} color={C.goldLight} bg={C.goldDim} border={C.borderGold}>{t}</Tag>
-            ))}
-          </View>
-          <View style={styles.freqBox}>
-            <Text style={styles.freqLabel}>Frequency preference</Text>
-            <Text style={styles.freqVal}>Twice a month · flexible</Text>
+            {openTo.length === 0 ? (
+              <Text style={styles.promptA}>Nothing selected yet.</Text>
+            ) : (
+              openTo.map((t) => (
+                <Tag key={t} color={C.goldLight} bg={C.goldDim} border={C.borderGold}>{t}</Tag>
+              ))
+            )}
           </View>
         </View>
 
@@ -497,6 +515,34 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
           <Text style={styles.decoyText}>Activate Decoy Mode</Text>
         </TouchableOpacity>
 
+        {/* Account & legal */}
+        <View style={styles.card}>
+          <View style={[styles.cardHeader, { borderBottomWidth: 1, borderBottomColor: C.border }]}>
+            <Text style={styles.cardTitle}>Account</Text>
+          </View>
+          {[
+            { label: 'Privacy Policy', onPress: () => openLegal(LEGAL.privacy, 'Privacy Policy') },
+            { label: 'Terms of Service', onPress: () => openLegal(LEGAL.terms, 'Terms of Service') },
+            { label: 'Community Guidelines', onPress: () => openLegal(LEGAL.guidelines, 'Community Guidelines') },
+            {
+              label: 'Contact support',
+              onPress: () =>
+                LEGAL.supportEmail
+                  ? Linking.openURL(`mailto:${LEGAL.supportEmail}?subject=Velvet%20support`)
+                  : Alert.alert('Support', 'Support contact is not available yet.'),
+            },
+          ].map((row, i, arr) => (
+            <TouchableOpacity
+              key={row.label}
+              onPress={row.onPress}
+              style={[styles.privacyRow, i < arr.length - 1 && styles.promptDivider]}
+            >
+              <Text style={styles.privacyLabel}>{row.label}</Text>
+              <Text style={styles.privacyVal}>›</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
         {/* Sign out */}
         <TouchableOpacity
           onPress={() => {
@@ -529,6 +575,57 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
         >
           <Text style={styles.signOutText}>Sign out</Text>
         </TouchableOpacity>
+
+        {/* Delete account — App Store 5.1.1(v) / Play data-deletion policy */}
+        <TouchableOpacity
+          disabled={deleting}
+          onPress={() => {
+            Alert.alert(
+              'Delete your account?',
+              'This permanently deletes your profile, photos, voice intro, connections and every conversation. It cannot be undone.',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Continue',
+                  style: 'destructive',
+                  onPress: () =>
+                    Alert.alert('Are you absolutely sure?', 'Your account will be erased now.', [
+                      { text: 'Keep my account', style: 'cancel' },
+                      {
+                        text: 'Delete forever',
+                        style: 'destructive',
+                        onPress: async () => {
+                          setDeleting(true);
+                          try {
+                            await deleteMyAccount();
+                            useAuthStore.getState().reset();
+                          } catch (e: any) {
+                            setDeleting(false);
+                            Alert.alert('Could not delete account', e?.message ?? 'Please try again.');
+                          }
+                        },
+                      },
+                    ]),
+                },
+              ],
+            );
+          }}
+          style={styles.deleteBtn}
+          activeOpacity={0.8}
+        >
+          {deleting ? (
+            <ActivityIndicator color={C.blush} />
+          ) : (
+            <Text style={styles.deleteText}>Delete account</Text>
+          )}
+        </TouchableOpacity>
+
+        <PromptEditor
+          visible={showPromptEditor}
+          initial={prompts}
+          onClose={() => setShowPromptEditor(false)}
+          onSaved={setPromptsState}
+        />
 
         {__DEV__ && (
           <TouchableOpacity
@@ -573,6 +670,8 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
 };
 
 const styles = StyleSheet.create({
+  deleteBtn: { alignItems: 'center', paddingVertical: 14, marginTop: 4, marginBottom: 8 },
+  deleteText: { fontFamily: 'DMSans', fontSize: 11, color: C.blush, letterSpacing: 0.6 },
   root: { flex: 1, backgroundColor: C.obsidian },
   header: {
     paddingTop: 56,

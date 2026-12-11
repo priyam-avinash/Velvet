@@ -9,25 +9,12 @@ import {
 import { C } from '../../constants/colors';
 import * as Haptics from 'expo-haptics';
 
-const SUGGESTIONS = [
-  "That's a beautiful way to put it. Silence really is its own language.",
-  'You have a way of saying exactly what I was thinking.',
-  "I'd love to hear more about what draws you to that.",
-];
-
-const REPHRASE: Record<string, string> = {
-  hey: "I've been thinking about you.",
-  'what are you doing': 'What does your evening look like?',
-  'want to meet': 'I find myself wanting to continue this in person.',
-  "you're beautiful": "There's something about the way you express yourself that stays with me.",
-};
-
 interface WingmanPanelProps {
   input: string;
   onClose: () => void;
   onUse: (text: string) => void;
   onEditFirst: (text: string) => void;
-  // Optional real API callbacks — falls back to mock if not provided
+  // Real API callbacks (Supabase wingman Edge Function)
   onSuggest?: () => Promise<string>;
   onRephrase?: (draft: string) => Promise<string>;
   loading?: boolean;
@@ -48,11 +35,13 @@ export const WingmanPanel: React.FC<WingmanPanelProps> = ({
   const [internalLoading, setInternalLoading] = useState(false);
   const loading = externalLoading || internalLoading;
   const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const activate = async (m: WingmanMode) => {
     setMode(m);
     setInternalLoading(true);
     setResult(null);
+    setError(null);
     try {
       if (m === 'suggest' && onSuggest) {
         setResult(await onSuggest());
@@ -60,23 +49,11 @@ export const WingmanPanel: React.FC<WingmanPanelProps> = ({
         setResult(await onRephrase(input));
       } else if (m === 'tone' && onRephrase && input.trim()) {
         setResult(await onRephrase(input));
-      } else {
-        // Mock fallback
-        await new Promise((r) => setTimeout(r, 1200));
-        if (m === 'rephrase' || m === 'tone') {
-          const lower = input.toLowerCase();
-          const key = Object.keys(REPHRASE).find((k) => lower.includes(k));
-          setResult(
-            key
-              ? REPHRASE[key]
-              : `${input.charAt(0).toUpperCase() + input.slice(1).replace(/[.?!]?$/, '.')} Perhaps.`
-          );
-        } else {
-          setResult(SUGGESTIONS[Math.floor(Math.random() * SUGGESTIONS.length)]);
-        }
+      } else if (m !== 'suggest' && !input.trim()) {
+        setError('Type a draft first, then let Wingman refine it.');
       }
     } catch {
-      setResult(SUGGESTIONS[Math.floor(Math.random() * SUGGESTIONS.length)]);
+      setError("Wingman couldn't help just now. Try again in a moment.");
     } finally {
       setInternalLoading(false);
     }
@@ -142,6 +119,10 @@ export const WingmanPanel: React.FC<WingmanPanelProps> = ({
             Thinking…
           </Text>
         </View>
+      )}
+
+      {error && !loading && (
+        <Text style={{ fontFamily: 'DMSans', fontSize: 11, color: C.blush, marginTop: 8 }}>{error}</Text>
       )}
 
       {result && !loading && (

@@ -28,7 +28,7 @@ export const GenderScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <View style={styles.root}>
-      <Text style={styles.step}>Step 5 of 9</Text>
+      <Text style={styles.step}>Step 6 of 10</Text>
       <Text style={styles.heading}>How do you{'\n'}identify?</Text>
       <Text style={styles.sub}>This helps us personalise your experience.</Text>
 

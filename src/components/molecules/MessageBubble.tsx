@@ -5,6 +5,7 @@ import { Message, Profile } from '../../types';
 import { Sq } from '../atoms/Sq';
 import { fmtTime } from '../../utils/time';
 import { useDisappearingMedia } from '../../hooks/useDisappearingMedia';
+import { ChatVisualMedia, ChatVoicePlayer } from './ChatMedia';
 
 interface Props {
   msg: Message;
@@ -68,26 +69,12 @@ export const MessageBubble: React.FC<Props> = ({ msg, profile, onView }) => {
               },
             ]}
           >
-            <Sq
-              size={30}
-              radius={10}
-              bg={isMe ? profile.accentColor : C.overlay}
-              color={isMe ? C.obsidian : C.cream}
-              fontSize={12}
-            >
-              ▶
-            </Sq>
-            <View style={styles.waveform}>
-              <View style={styles.waveformTrack}>
-                <View
-                  style={[
-                    styles.waveformFill,
-                    { backgroundColor: isMe ? profile.accentColor : C.muted, width: '35%' },
-                  ]}
-                />
-              </View>
-            </View>
-            <Text style={styles.duration}>{msg.duration}</Text>
+            <ChatVoicePlayer
+              mediaKey={msg.mediaKey}
+              accent={profile.accentColor}
+              isMe={isMe}
+              onFirstPlay={isMe ? undefined : onView}
+            />
           </View>
         )}
 
@@ -98,7 +85,17 @@ export const MessageBubble: React.FC<Props> = ({ msg, profile, onView }) => {
               { borderColor: C.border, backgroundColor: C.elevated },
             ]}
           >
-            {expired ? (
+            {isMe && !expired ? (
+              <View style={styles.mediaCenter}>
+                <Text style={{ fontSize: 24 }}>{msg.type === 'video' ? '▶' : '◈'}</Text>
+                <Text style={styles.tapText}>{msg.viewedAt ? 'Opened' : 'Sent'}</Text>
+                {(msg.vanishAfterSec != null || msg.timer?.label) && (
+                  <Text style={styles.vanishHint}>
+                    Vanishes {msg.timer?.label ?? fmtCountdown(msg.vanishAfterSec!)} after opening
+                  </Text>
+                )}
+              </View>
+            ) : expired ? (
               <View style={styles.mediaCenter}>
                 <Text style={{ fontSize: 24 }}>◎</Text>
                 <Text style={styles.vanishedText}>Vanished</Text>
@@ -114,7 +111,9 @@ export const MessageBubble: React.FC<Props> = ({ msg, profile, onView }) => {
                 )}
               </TouchableOpacity>
             ) : (
-              <View style={styles.mediaOpenedOverlay}>
+              <>
+              <ChatVisualMedia type={msg.type as 'image' | 'video'} mediaKey={msg.mediaKey} />
+              <View style={styles.mediaOpenedOverlay} pointerEvents="box-none">
                 {countdown != null && countdown > 0 && (
                   <View style={[styles.countdownBadge, { backgroundColor: 'rgba(0,0,0,0.7)' }]}>
                     <View
@@ -134,13 +133,14 @@ export const MessageBubble: React.FC<Props> = ({ msg, profile, onView }) => {
                   </View>
                 )}
               </View>
+              </>
             )}
           </View>
         )}
 
         <Text style={styles.timestamp}>
           {fmtTime(msg.ts)}
-          {isMe ? ' · ✓✓' : ''}
+          {isMe ? ' · ✓' : ''}
         </Text>
       </View>
     </View>

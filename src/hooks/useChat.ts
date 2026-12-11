@@ -14,7 +14,11 @@ interface UseChatOptions {
 interface UseChatReturn {
   messages: Message[];
   sendText: (content: string) => Promise<void>;
-  sendMedia: (localUri: string, vanishAfterSeconds?: number) => Promise<void>;
+  sendMedia: (
+    localUri: string,
+    type: 'image' | 'video' | 'voice',
+    vanishAfterSeconds?: number,
+  ) => Promise<void>;
   markMessageViewed: (messageId: string) => Promise<void>;
   loadMore: () => Promise<void>;
   isSubscribed: boolean;
@@ -111,13 +115,16 @@ export function useChat({ matchId, myProfileId }: UseChatOptions): UseChatReturn
   );
 
   const sendMedia = useCallback(
-    async (localUri: string, vanishAfterSeconds?: number) => {
+    async (
+      localUri: string,
+      type: 'image' | 'video' | 'voice',
+      vanishAfterSeconds?: number,
+    ) => {
+      if (!validUUID) throw new Error('Not ready');
       const { sendMessage } = await import('../api/messages');
-      const ext = localUri.split('.').pop()?.toLowerCase() ?? 'bin';
-      const type = ['mp4', 'mov', 'avi'].includes(ext) ? 'video' : 'image';
       await sendMessage({ matchId, type, mediaLocalUri: localUri, vanishAfterSeconds });
     },
-    [matchId],
+    [matchId, validUUID],
   );
 
   const markMessageViewed = useCallback(async (messageId: string) => {

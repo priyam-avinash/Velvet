@@ -11,7 +11,7 @@ type Props = NativeStackScreenProps<OnboardingParamList, 'OpenTo'>;
 
 const ALL_TAGS = [
   'Deep conversation', 'Weekend escapes', 'Emotional connection', 'Slow burn',
-  'Late nights', 'Discretion first', 'Gifting', 'Travel together',
+  'Late nights', 'Discretion first', 'Fine dining', 'Travel together',
   'Mentorship', 'Ongoing connection', 'Experiences', 'Intellectual depth',
 ];
 
@@ -32,7 +32,7 @@ export const OpenToScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <View style={styles.root}>
-      <Text style={styles.step}>Step 8 of 9</Text>
+      <Text style={styles.step}>Step 9 of 10</Text>
       <Text style={styles.heading}>What are you{'\n'}open to?</Text>
       <Text style={styles.sub}>Choose all that feel true.</Text>
 

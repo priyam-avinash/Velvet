@@ -6,6 +6,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useFonts } from 'expo-font';
+import * as ScreenCapture from 'expo-screen-capture';
+import { Platform } from 'react-native';
 
 import { C } from './src/constants/colors';
 import { RootNavigator } from './src/navigation/RootNavigator';
@@ -18,6 +20,11 @@ import { useAuthStore } from './src/store/useAuthStore';
 // catch render errors that happen before React mounts.
 initSentry();
 bindSupabaseAppStateRefresh();
+
+// Blur Velvet in the iOS app switcher so chats never show in the preview.
+if (Platform.OS === 'ios') {
+  ScreenCapture.enableAppSwitcherProtectionAsync(0.9).catch(() => undefined);
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {

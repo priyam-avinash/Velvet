@@ -52,7 +52,7 @@ export const PhoneScreen: React.FC<Props> = ({ navigation }) => {
       style={styles.root}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <Text style={styles.step}>Step 1 of 9</Text>
+      <Text style={styles.step}>Step 1 of 10</Text>
       <Text style={styles.heading}>An email,{'\n'}nothing more.</Text>
       <Text style={styles.sub}>
         We send a one-time code. No passwords. No social logins. No trail.

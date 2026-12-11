@@ -43,6 +43,9 @@ const makeDefaultProfile = (): UserProfile => ({
   lifestyle: null,
   commStyle: null,
   hasVoiceIntro: false,
+  birthDate: null,
+  tosAcceptedAt: null,
+  tosVersion: null,
 });
 
 const buildInitial = () => ({

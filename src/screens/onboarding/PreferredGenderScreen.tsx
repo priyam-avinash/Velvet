@@ -35,7 +35,7 @@ export const PreferredGenderScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <View style={styles.root}>
-      <Text style={styles.step}>Step 6 of 9</Text>
+      <Text style={styles.step}>Step 7 of 10</Text>
       <Text style={styles.heading}>Who would you{'\n'}like to meet?</Text>
       <Text style={styles.sub}>Select all that apply. You can change this later.</Text>
 

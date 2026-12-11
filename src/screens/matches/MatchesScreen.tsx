@@ -57,6 +57,7 @@ export const MatchesScreen: React.FC<Props> = ({
             const uiProfile: Profile = {
               id: i,
               dbId: dbProfile.id,
+              codename: dbProfile.codename,
               matchId: match.id,
               age: dbProfile.age ?? 0,
               city: dbProfile.city ?? '',
@@ -151,7 +152,7 @@ export const MatchesScreen: React.FC<Props> = ({
         keyExtractor={(row) => row.match.id}
         renderItem={({ item: row }) => {
           const m = row.profile;
-          const codename = getCodename(m.id);
+          const codename = m.codename ?? getCodename(m.id);
           const name = m.isVeiled ? codename : (m.realName ?? codename);
           return (
             <TouchableOpacity
@@ -250,7 +251,7 @@ export const MatchesScreen: React.FC<Props> = ({
             {/* Reveal request banners */}
             {revealRequests.map((req) => {
               const matchRow = matchRows.find((r) => r.match.id === req.match_id);
-              const requesterName = matchRow ? getCodename(matchRow.profile.id) : 'Someone';
+              const requesterName = matchRow ? (matchRow.profile.codename ?? getCodename(matchRow.profile.id)) : 'Someone';
               return (
                 <View key={req.id} style={styles.revealBanner}>
                   <View style={styles.revealIcon}>
