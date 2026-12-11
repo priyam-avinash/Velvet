@@ -1,86 +1,45 @@
 // Velvet – r2-sign-upload Edge Function
-// Dev mode: return mock upload URL
-// Prod mode: generate a signed R2 PUT URL
+// Returns a short-lived signed PUT URL for chat media.
+// The server chooses the object key (chats/<matchId>/<userId>-<uuid>.<ext>)
+// so clients can never overwrite or plant files outside their own match.
 
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { AwsClient } from 'https://esm.sh/aws4fetch@1.0.17';
+import { corsHeaders, isDev, json, requireUser, signR2, userClient, UUID_RE } from '../_shared/util.ts';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+const ALLOWED_EXT = new Set(['jpg', 'jpeg', 'png', 'heic', 'webp', 'mp4', 'mov', 'm4a', 'aac', 'caf']);
 
 serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
-  }
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
 
   try {
-    const authHeader = req.headers.get('Authorization');
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: 'unauthorized' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    const auth = await requireUser(req);
+    if (auth instanceof Response) return auth;
+    const { user, authHeader } = auth;
 
-    const supabase = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_ANON_KEY')!,
-      { global: { headers: { Authorization: authHeader } } },
-    );
+    const body = await req.json().catch(() => ({})) as { matchId?: string; ext?: string };
+    const matchId = body.matchId ?? '';
+    const ext = (body.ext ?? '').toLowerCase().replace(/^\./, '');
 
-    const { data: { user }, error: authErr } = await supabase.auth.getUser();
-    if (authErr || !user) {
-      return new Response(JSON.stringify({ error: 'unauthorized' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    if (!UUID_RE.test(matchId)) return json({ error: 'matchId must be a valid UUID' }, 400);
+    if (!ALLOWED_EXT.has(ext)) return json({ error: 'unsupported file type' }, 422);
 
-    const isDev = Deno.env.get('ENVIRONMENT') === 'development';
+    // RLS on matches only returns rows the caller participates in.
+    const { data: match } = await userClient(authHeader)
+      .from('matches')
+      .select('id, status')
+      .eq('id', matchId)
+      .maybeSingle();
+    if (!match || match.status !== 'matched') return json({ error: 'forbidden' }, 403);
 
-    if (isDev) {
-      return new Response(
-        JSON.stringify({ uploadUrl: 'https://dev-upload.local/mock' }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-      );
-    }
+    const key = `chats/${matchId}/${user.id}-${crypto.randomUUID()}.${ext}`;
 
-    const { key } = await req.json() as { key: string };
-    if (!key) {
-      return new Response(JSON.stringify({ error: 'key required' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    if (isDev()) return json({ uploadUrl: 'https://dev-upload.local/mock', key });
 
-    const r2 = new AwsClient({
-      accessKeyId: Deno.env.get('R2_ACCESS_KEY')!,
-      secretAccessKey: Deno.env.get('R2_SECRET_KEY')!,
-      service: 's3',
-      region: 'auto',
-    });
-
-    const accountId = Deno.env.get('R2_ACCOUNT_ID')!;
-    const bucket = Deno.env.get('R2_BUCKET_NAME')!;
-    const url = `https://${accountId}.r2.cloudflarestorage.com/${bucket}/${key}`;
-
-    const signed = await r2.sign(
-      new Request(url, { method: 'PUT' }),
-      { aws: { signQuery: true } },
-    );
-
-    return new Response(
-      JSON.stringify({ uploadUrl: signed.url }),
-      { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-    );
+    const uploadUrl = await signR2(key, 'PUT', 300);
+    return json({ uploadUrl, key });
   } catch (err) {
     console.error('r2-sign-upload error:', err);
-    return new Response(JSON.stringify({ error: 'internal server error' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return json({ error: 'internal server error' }, 500);
   }
 });

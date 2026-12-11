@@ -1,87 +1,40 @@
 // Velvet – r2-sign-read Edge Function
-// Dev mode: return mock signed URL
-// Prod mode: generate a signed R2 GET URL (short-lived, safe to share with client)
+// Returns a short-lived signed GET URL for a chat media object — only if
+// the caller can see a live (not vanished) message that references it.
 
 import { serve } from 'https://deno.land/std@0.208.0/http/server.ts';
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { AwsClient } from 'https://esm.sh/aws4fetch@1.0.17';
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { corsHeaders, isDev, json, requireUser, signR2, userClient } from '../_shared/util.ts';
 
 serve(async (req) => {
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
-  }
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
 
   try {
-    const authHeader = req.headers.get('Authorization');
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: 'unauthorized' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const supabase = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_ANON_KEY')!,
-      { global: { headers: { Authorization: authHeader } } },
-    );
-
-    const { data: { user }, error: authErr } = await supabase.auth.getUser();
-    if (authErr || !user) {
-      return new Response(JSON.stringify({ error: 'unauthorized' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-
-    const isDev = Deno.env.get('ENVIRONMENT') === 'development';
+    const auth = await requireUser(req);
+    if (auth instanceof Response) return auth;
 
     const body = await req.json().catch(() => ({})) as { key?: string; expiresIn?: number };
-    const { key, expiresIn = 300 } = body;
-    if (!key || typeof key !== 'string') {
-      return new Response(JSON.stringify({ error: 'key required' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+    const key = body.key;
+    if (!key || typeof key !== 'string' || !key.startsWith('chats/') || key.includes('..')) {
+      return json({ error: 'invalid key' }, 400);
     }
+    const expiresIn = Math.min(Math.max(Number(body.expiresIn) || 300, 30), 900);
 
-    if (isDev) {
-      return new Response(
-        JSON.stringify({ url: 'https://dev-media.local/mock' }),
-        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-      );
-    }
+    // RLS on messages restricts this to match participants.
+    const { data: msg } = await userClient(auth.authHeader)
+      .from('messages')
+      .select('id')
+      .eq('media_url', key)
+      .is('vanished_at', null)
+      .limit(1)
+      .maybeSingle();
+    if (!msg) return json({ error: 'not found' }, 404);
 
-    const r2 = new AwsClient({
-      accessKeyId: Deno.env.get('R2_ACCESS_KEY')!,
-      secretAccessKey: Deno.env.get('R2_SECRET_KEY')!,
-      service: 's3',
-      region: 'auto',
-    });
+    if (isDev()) return json({ url: 'https://dev-media.local/mock' });
 
-    const accountId = Deno.env.get('R2_ACCOUNT_ID')!;
-    const bucket = Deno.env.get('R2_BUCKET_NAME')!;
-    const url = `https://${accountId}.r2.cloudflarestorage.com/${bucket}/${key}`;
-
-    const signed = await r2.sign(
-      new Request(url, { method: 'GET' }),
-      { aws: { signQuery: true, allHeaders: true, expiresIn } },
-    );
-
-    return new Response(
-      JSON.stringify({ url: signed.url }),
-      { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
-    );
+    return json({ url: await signR2(key, 'GET', expiresIn) });
   } catch (err) {
     console.error('r2-sign-read error:', err);
-    return new Response(JSON.stringify({ error: 'internal server error' }), {
-      status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return json({ error: 'internal server error' }, 500);
   }
 });

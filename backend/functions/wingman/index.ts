@@ -31,7 +31,9 @@ Rules:
 - Match the tone of the existing conversation thread — mirror the user's natural voice, slightly elevated.
 - Never be crass, overly forward, or desperate.
 - Keep responses concise — one to three sentences at most.
-- Assume all conversations are between consenting adults seeking meaningful connection.`;
+- Assume all conversations are between consenting adults seeking meaningful connection.
+- Never suggest anything that pressures, deceives, harasses or sexualises someone, involves money for companionship, or shares personal contact details.
+- Do not search the web or cite sources.`;
 
 function buildPrompt(mode: WingmanMode, history: ChatMessage[], draft?: string): string {
   const historyText = history
@@ -139,7 +141,16 @@ serve(async (req) => {
     const apiKey = Deno.env.get('PERPLEXITY_API_KEY');
     if (!apiKey) throw new Error('PERPLEXITY_API_KEY not set');
 
-    const recentHistory = messages.slice(-20);
+    if (!Array.isArray(messages) || (draft && draft.length > 2000)) {
+      return new Response(JSON.stringify({ error: 'invalid input' }), {
+        status: 422,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const recentHistory = messages
+      .slice(-20)
+      .filter((m) => m && (m.from === 'me' || m.from === 'them') && typeof m.text === 'string')
+      .map((m) => ({ from: m.from, text: m.text.slice(0, 1000) }));
     const userPrompt = buildPrompt(mode, recentHistory, draft);
 
     const pplxRes = await fetch('https://api.perplexity.ai/chat/completions', {
@@ -166,7 +177,18 @@ serve(async (req) => {
     }
 
     const pplxData = await pplxRes.json();
-    const suggestion = pplxData.choices?.[0]?.message?.content?.trim() ?? MOCK_SUGGESTIONS[mode];
+    const raw: string | undefined = pplxData.choices?.[0]?.message?.content;
+    // sonar is a search model — strip any [1]-style citation markers and quotes
+    const suggestion = raw
+      ?.replace(/\[\d+\]/g, '')
+      .replace(/^["“]|["”]$/g, '')
+      .trim();
+    if (!suggestion) {
+      return new Response(JSON.stringify({ error: 'no suggestion' }), {
+        status: 502,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     return new Response(
       JSON.stringify({ suggestion }),
