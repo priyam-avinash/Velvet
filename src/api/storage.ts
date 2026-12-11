@@ -117,3 +117,24 @@ export async function getSignedUrl(
   if (error) throw new Error(error.message);
   return data.signedUrl;
 }
+
+/**
+ * Signed URL for another member's profile photo. RLS (migration 0006) only
+ * returns the photo row — and Storage only signs it — after a mutual reveal.
+ * Resolves to null when there is nothing the caller may see.
+ */
+export async function getRevealedPhotoUrl(profileId: string): Promise<string | null> {
+  const { data } = await supabase
+    .from('profile_photos')
+    .select('storage_path')
+    .eq('profile_id', profileId)
+    .order('display_order')
+    .limit(1)
+    .maybeSingle();
+  if (!data?.storage_path) return null;
+  try {
+    return await getSignedUrl(data.storage_path, 3600);
+  } catch {
+    return null;
+  }
+}

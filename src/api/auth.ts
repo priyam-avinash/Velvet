@@ -20,6 +20,16 @@ import { captureException } from '../lib/sentry';
  *      mirrors it into useAuthStore.
  */
 
+/**
+ * App Store / Play review login. Reviewers can't read an OTP email, so the
+ * account whose email equals EXPO_PUBLIC_REVIEW_EMAIL signs in with a
+ * 6-digit *password* set on that user in the Supabase dashboard
+ * (Authentication → Users → … → Reset password). Use a dedicated demo
+ * account with no real data. Leave the variable unset to disable.
+ */
+const REVIEW_EMAIL = (process.env.EXPO_PUBLIC_REVIEW_EMAIL ?? '').trim().toLowerCase();
+const isReviewEmail = (email: string) => !!REVIEW_EMAIL && email === REVIEW_EMAIL;
+
 const EMAIL_RE =
   /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
@@ -41,6 +51,8 @@ export async function sendEmailOtp(email: string): Promise<SendOtpResult> {
   if (!isValidEmail(cleaned)) {
     throw new Error('Please enter a valid email address.');
   }
+
+  if (isReviewEmail(cleaned)) return { email: cleaned };
 
   const { error } = await supabase.auth.signInWithOtp({
     email: cleaned,
@@ -77,11 +89,9 @@ export async function verifyEmailOtp(
     throw new Error('Code must be 6 digits.');
   }
 
-  const { data, error } = await supabase.auth.verifyOtp({
-    email: cleaned,
-    token: code,
-    type: 'email',
-  });
+  const { data, error } = isReviewEmail(cleaned)
+    ? await supabase.auth.signInWithPassword({ email: cleaned, password: code })
+    : await supabase.auth.verifyOtp({ email: cleaned, token: code, type: 'email' });
 
   if (error) {
     captureException(error, { fn: 'verifyEmailOtp' });

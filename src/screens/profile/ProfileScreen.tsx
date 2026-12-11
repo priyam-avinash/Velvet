@@ -93,14 +93,9 @@ export const ProfileScreen: React.FC<BottomTabScreenProps<MainTabParamList, 'Pro
   const pickPhoto = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (status !== 'granted') {
-      Alert.alert('Permission needed', 'Allow photo access in Settings to add a profile photo.', [{ text: 'OK' }]);
-      return;
-    }
-
+    // The system photo picker needs no library permission (iOS 14+, Android).
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [1, 1],
       quality: 0.85,

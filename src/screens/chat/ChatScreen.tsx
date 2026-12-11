@@ -27,6 +27,7 @@ import { getCurrentUser } from '../../api/auth';
 import { purgeSession } from '../../api/purge';
 import * as ImagePicker from 'expo-image-picker';
 import { useVoiceRecorder } from '../../hooks/useVoiceRecorder';
+import { getRevealedPhotoUrl } from '../../api/storage';
 import { SafetySheet } from '../../components/molecules/SafetySheet';
 import { captureException } from '../../lib/sentry';
 import { getSuggestion, rephrase } from '../../api/wingman';
@@ -95,6 +96,13 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
     getCurrentUser().then((u) => setMyUserId(u?.id ?? ''));
   }, []);
 
+  // After a mutual reveal, show their real photo (RLS gates this server-side).
+  const [photoUrl, setPhotoUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (profile.revealState !== 'revealed' || !profile.dbId) return;
+    getRevealedPhotoUrl(profile.dbId).then(setPhotoUrl).catch(() => undefined);
+  }, [profile.revealState, profile.dbId]);
+
   // useChat handles all store subscriptions with useShallow internally — no infinite loop
   const { messages: dbMessages, sendText: sendTextAPI, sendMedia: sendMediaAPI, markMessageViewed } = useChat({
     matchId: matchIdStr,
@@ -154,11 +162,7 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
     if (!isUUID) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setShowMedia(false);
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert('Photos access needed', 'Allow photo library access in Settings to share media.');
-      return;
-    }
+    // The system photo picker needs no library permission (iOS 14+, Android).
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: type === 'image' ? ['images'] : ['videos'],
       quality: 0.8,
@@ -236,10 +240,11 @@ export const ChatScreen: React.FC<Props> = ({ route, navigation }) => {
       <View style={styles.header}>
         <Sq size={36} radius={13} onPress={() => navigation.goBack()} fontSize={18}>‹</Sq>
         <View style={{ position: 'relative' }}>
-          {profile.isVeiled
-            ? <VeiledAvatar size={44} accent={profile.accentColor} />
-            : <RealAvatar size={44} accent={profile.accentColor} />}
-          <View style={styles.onlineDot} />
+          {photoUrl
+            ? <RealAvatar size={44} accent={profile.accentColor} imageUri={photoUrl} />
+            : profile.isVeiled
+              ? <VeiledAvatar size={44} accent={profile.accentColor} />
+              : <RealAvatar size={44} accent={profile.accentColor} />}
         </View>
         <View style={{ flex: 1 }}>
           <Text style={[styles.chatName, profile.isVeiled && { fontStyle: 'italic' }]}>
